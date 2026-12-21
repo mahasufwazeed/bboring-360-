@@ -18,9 +18,16 @@ export function TourViewer({room, scan, editing, placing, onPlace, onOpening, on
   const [error, setError] = useState('');
   const [planet, setPlanet] = useState(false);
   const [retry, setRetry] = useState(0);
+  // The room whose picture is on screen in the viewer page (it lags `room` during a transition).
+  const [shownRoomId, setShownRoomId] = useState('');
   const roomRef = useRef(room);
+  const readyRef = useRef(false);
+  const pendingRoomId = useRef('');
   useEffect(() => { roomRef.current = room; }, [room]);
+  useEffect(() => { readyRef.current = ready; }, [ready]);
   const send = (js: string) => ref.current?.injectJavaScript(js + ';true;');
+  // The first room builds the viewer page. Later rooms are handed to the open page, which walks
+  // toward the tapped door and cross-fades into the next room instead of reloading.
   useEffect(() => {
     let active = true;
     if (!scan) return;
@@ -31,20 +38,31 @@ export function TourViewer({room, scan, editing, placing, onPlace, onOpening, on
         const preview = await getViewerPreviewUri(source, scan.id + '_tour', scan.fileUri4k ? 4096 : scan.width);
         url = 'data:image/jpeg;base64,' + await new File(preview).base64();
       }
-      if (active) setHtml(buildViewerHtml(url, scan.width, scan.height, 360, 180, 25000, {hotspots: roomRef.current.hotspots, opening: roomRef.current.opening}));
+      if (!active) return;
+      const next = roomRef.current;
+      pendingRoomId.current = next.id;
+      const tour = {hotspots: next.hotspots, opening: next.opening};
+      if (readyRef.current && ref.current) {
+        setPlanet(false);
+        send('window.__tourGoTo(' + JSON.stringify(url) + ',' + JSON.stringify(tour) + ')');
+      } else {
+        setReady(false);
+        setHtml(buildViewerHtml(url, scan.width, scan.height, 360, 180, 25000, tour));
+      }
     })().catch(() => { if (active) setError('Could not read this scan. Choose another scan or retry.'); });
     return () => { active = false; };
   }, [scan, room.id, retry]);
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || shownRoomId !== room.id) return;
     send('window.__tourSetHotspots(' + JSON.stringify(room.hotspots) + ')');
     send('window.__tourPlace(' + String(editing && placing) + ')');
-  }, [ready, room.hotspots, editing, placing]);
+    send('window.__tourShowLabels(' + String(editing) + ')');
+  }, [ready, shownRoomId, room.id, room.hotspots, editing, placing]);
   // Keep only the current room in memory. First show the existing cached preview, then sharpen
   // from the existing 4K copy, without upgrading to a memory-heavy 8K texture.
   useEffect(() => {
     let active = true;
-    if (ready && scan) {
+    if (ready && scan && shownRoomId === room.id) {
       const uri = scan.fileUri4k || ((scan.width ?? 0) <= 4096 ? scan.fileUri : undefined);
       if (uri?.startsWith('file://') && (scan.width ?? 0) > 2048) {
         new File(uri).base64().then(b64 => {
@@ -53,11 +71,11 @@ export function TourViewer({room, scan, editing, placing, onPlace, onOpening, on
       }
     }
     return () => { active = false; };
-  }, [ready, scan]);
+  }, [ready, scan, shownRoomId, room.id]);
   const message = (event: WebViewMessageEvent) => {
     try {
       const m = JSON.parse(event.nativeEvent.data);
-      if (m.type === 'loaded') { setReady(true); setError(''); }
+      if (m.type === 'loaded' || m.type === 'roomLoaded') { setReady(true); setError(''); setShownRoomId(pendingRoomId.current); }
       if (m.type === 'retrying') { setReady(false); setError(''); }
       if (m.type === 'error') { setError(m.message || 'Unable to display this room.'); setReady(false); }
       if (m.type === 'tourPlace' && editing && placing) onPlace(angle(m));
@@ -67,7 +85,7 @@ export function TourViewer({room, scan, editing, placing, onPlace, onOpening, on
     } catch { /* ignore malformed bridge messages */ }
   };
   return <View style={st.root}>
-    {html ? <WebView<object> key={room.id + ':' + retry} ref={ref} source={{html, baseUrl:'https://localhost/'}} style={st.web}
+    {html ? <WebView<object> key={'viewer:' + retry} ref={ref} source={{html, baseUrl:'https://localhost/'}} style={st.web}
       originWhitelist={['*']} javaScriptEnabled scrollEnabled={false} onMessage={message}
       onShouldStartLoadWithRequest={r => r.url === 'https://localhost/' || r.url === 'about:blank' || r.url.startsWith('data:')}
       onError={() => setError('Unable to open the viewer.')} onRenderProcessGone={() => {setReady(false);setError('The phone closed the viewer. Retry.');}}/> : null}

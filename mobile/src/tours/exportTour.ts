@@ -44,7 +44,7 @@ export const HTML_START='<!doctype html><html lang="en"><meta charset="utf-8"><m
 export const HTML_RUN=String.raw`<script>
 const data=JSON.parse(document.getElementById('tour-data').textContent), template=JSON.parse(document.getElementById('viewer-template').textContent);
 const $=id=>document.getElementById(id), frame=$('view'), floors=$('floors'), strip=$('strip'), map=$('map');
-let current=null, floorId=null, seq=0, planet=false;
+let current=null, floorId=null, seq=0, planet=false, frameReady=false;
 const getScene=id=>data.scenes.find(s=>s.id===id);
 $('title').textContent=data.name;
 data.floors.forEach(f=>{const o=document.createElement('option');o.value=f.id;o.textContent=f.name;floors.append(o);});
@@ -56,18 +56,24 @@ function renderNavigation(){floors.value=floorId;strip.replaceChildren();map.rep
  rooms.forEach(a=>a.hotspots.forEach(h=>{const b=rooms.find(r=>r.id===h.targetRoomId);if(!b)return;const l=document.createElementNS(svg.namespaceURI,'line');l.setAttribute('x1',a.x*100);l.setAttribute('y1',a.y*100);l.setAttribute('x2',b.x*100);l.setAttribute('y2',b.y*100);l.setAttribute('stroke','#a6ea3f');l.setAttribute('stroke-width','.6');svg.append(l);}));
  rooms.forEach(s=>{roomButton(s,strip);const b=roomButton(s,map);b.style.left=(s.x*100)+'%';b.style.top=(s.y*100)+'%';});
 }
-async function openRoom(id){const scene=getScene(id);if(!scene)return;const ticket=++seq;current=id;floorId=scene.floorId;planet=false;$('planet').textContent='Tiny planet';$('note').style.display='none';renderNavigation();$('status').textContent='Loading '+scene.name+'…';frame.style.opacity='0';frame.srcdoc='';
+async function openRoom(id){const scene=getScene(id);if(!scene)return;const ticket=++seq;current=id;floorId=scene.floorId;planet=false;$('planet').textContent='Tiny planet';$('note').style.display='none';renderNavigation();
+ // Once a room is showing, the open viewer walks into the next one with a cross-fade; it is only
+ // rebuilt (blank, then load) the first time or after an error.
+ const live=frameReady&&typeof frame.contentWindow?.__tourGoTo==='function';
+ if(!live){$('status').textContent='Loading '+scene.name+'…';frame.style.opacity='0';frame.srcdoc='';frameReady=false;}
  try{
  const tiles=JSON.parse(document.getElementById('tiles-'+scene.id).textContent),canvas=document.createElement('canvas');canvas.width=scene.width;canvas.height=scene.height;const ctx=canvas.getContext('2d');
  for(let i=0;i<tiles.length;i++){const img=new Image();img.src='data:image/jpeg;base64,'+tiles[i];await img.decode();if(seq!==ticket)return;const t=scene.tiles[i];ctx.drawImage(img,t.x,t.y,t.width,t.height);}
  if(seq!==ticket)return;const url=canvas.toDataURL('image/jpeg',.93);canvas.width=canvas.height=1;
+ if(live&&frame.contentWindow.__tourGoTo(url,{hotspots:scene.hotspots,opening:scene.opening}))return;
+ frameReady=false;frame.style.opacity='0';
  const cfg=JSON.stringify({hotspots:scene.hotspots,opening:scene.opening}).replace(/</g,'\\u003c');
  frame.srcdoc=template.replace('"__B360_IMAGE__"',JSON.stringify(url)).replace('__B360_TOUR_CONFIG__',cfg);
  }catch(err){if(seq===ticket){$('status').textContent='Could not load this room. Select it again to retry.';frame.style.opacity='1';}}
 }
 window.addEventListener('message',e=>{if(e.source!==frame.contentWindow||!e.data||typeof e.data.type!=='string')return;const m=e.data;
- if(m.type==='loaded'){frame.style.opacity='1';$('status').textContent='';}
- if(m.type==='error'){frame.style.opacity='1';$('status').textContent=m.message||'Viewer error';}
+ if(m.type==='loaded'||m.type==='roomLoaded'){frameReady=true;frame.style.opacity='1';$('status').textContent='';}
+ if(m.type==='error'){frameReady=false;frame.style.opacity='1';$('status').textContent=m.message||'Viewer error';}
  if(m.type==='tourHotspot'){const h=getScene(current)?.hotspots.find(x=>x.id===m.id);if(!h)return;if(h.kind==='info'){$('note').textContent=h.label+': '+(h.text||'');$('note').style.display='block';}else openRoom(h.targetRoomId);}
 });
 floors.onchange=()=>{floorId=floors.value;renderNavigation();const room=data.scenes.find(s=>s.floorId===floorId);if(room)openRoom(room.id);};

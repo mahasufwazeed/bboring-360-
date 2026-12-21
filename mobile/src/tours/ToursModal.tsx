@@ -144,7 +144,7 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
       {loadError?<View style={s.content}><Text style={s.error}>{loadError}</Text><Btn label="Close" onPress={onClose}/></View>:loading?<ActivityIndicator style={{margin:20}} color={colors.accent}/>:null}
       {!loadError&&!loading&&page!=='edit'&&tour&&room?<>
         <Text style={[s.meta,{paddingHorizontal:16,paddingBottom:8}]}>{getFloorName(room.floorId)} · {room.name}</Text>
-        <TourViewer key={room.id+':'+(scan?.id||'missing')} room={room} scan={scan} editing={page==='hotspots'} placing={placing} onPlace={place}
+        <TourViewer room={room} scan={scan} editing={page==='hotspots'} placing={placing} onPlace={place}
           onOpening={a=>{change(updateRoom(tour,room.id,{opening:angle(a)}));}} onHotspot={hotspotTap}/>
         {page==='preview'?<View style={{padding:12,gap:8}}>
           <View style={s.row}><Btn label={showPlan?'Hide floor plan':'Floor plan'} onPress={()=>setShowPlan(v=>!v)}/><Text style={s.meta}>Choose a room or tap a hotspot</Text></View>
