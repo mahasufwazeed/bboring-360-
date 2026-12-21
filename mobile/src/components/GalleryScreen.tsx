@@ -14,6 +14,7 @@ import {
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatGalleryDate, GalleryCard } from './GalleryCard';
+import { PillButton } from './ui';
 import { PublishSheet } from './PublishSheet';
 import { draftBytes, SHOTS_PER_SPHERE } from '../services/captureDrafts';
 import { canPublish } from '../services/community';
@@ -243,9 +244,7 @@ export function GalleryScreen({
       <Text style={styles.title} accessibilityRole="header">
         Your <Text style={styles.titleAccent}>captures.</Text>
       </Text>
-      <Pressable onPress={onOpenTours} accessibilityRole="button" style={{flexDirection:'row',alignItems:'center',gap:10,padding:12,backgroundColor:colors.panel,borderWidth:1,borderColor:colors.accentBorder,borderRadius:12}}>
-        <Ionicons name="business-outline" color={colors.accent} size={21}/><Text style={{color:colors.textPrimary,fontWeight:'700',flex:1}}>Virtual tours</Text><Ionicons name="chevron-forward" color={colors.accent} size={18}/>
-      </Pressable>
+      <PillButton label="Virtual tours" trailingArrow onPress={onOpenTours} />
     </View>
   );
 
