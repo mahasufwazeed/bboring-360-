@@ -8,7 +8,7 @@
 // so the lab build ships without it (no push notifications / native Google sign-in; use guest or
 // email login there).
 const IS_LAB = process.env.APP_VARIANT === 'lab';
-const { withGradleProperties } = require('expo/config-plugins');
+const { withAppBuildGradle, withGradleProperties } = require('expo/config-plugins');
 
 // expo-camera's barcode and document scanners (Google ML Kit, ~5.6 MB) are unused. Its config
 // plugin only switches off the barcode scanner, and only when expo-camera is built from source
@@ -22,7 +22,32 @@ const withoutCameraScanners = (cfg) =>
     return c;
   });
 
-module.exports = ({ config }) => withoutCameraScanners(buildConfig({ config }));
+// Windows stops at 260 characters in a file path, and the C++ build of the Lab app goes past that
+// inside the project folder. Build it in a short folder instead. Lab builds on Windows only.
+const withShortWindowsBuildPath = (cfg) => {
+  if (!IS_LAB || process.platform !== 'win32') return cfg;
+  const withPathLimit = withGradleProperties(cfg, (c) => {
+    // Expo raises this to 1024; below 260, CMake shortens the long paths itself.
+    const key = 'expo.android.cmakeObjectPathMax';
+    c.modResults = c.modResults.filter((p) => !(p.type === 'property' && p.key === key));
+    c.modResults.push({ type: 'property', key, value: '240' });
+    return c;
+  });
+  return withAppBuildGradle(withPathLimit, (c) => {
+    if (c.modResults.contents.includes('buildStagingDirectory')) return c;
+    const patched = c.modResults.contents.replace(
+      /^android \{[^\S\n]*\r?\n/m,
+      (open) =>
+        `${open}    externalNativeBuild {\n        cmake {\n            buildStagingDirectory "C:/b360cx"\n        }\n    }\n`,
+    );
+    if (patched === c.modResults.contents) throw new Error('No "android {" block in app/build.gradle');
+    c.modResults.contents = patched;
+    return c;
+  });
+};
+
+module.exports = ({ config }) =>
+  withShortWindowsBuildPath(withoutCameraScanners(buildConfig({ config })));
 
 function buildConfig({ config }) {
   // Black/white theme (the Lab look, used by every build since 2026-12-06; see
