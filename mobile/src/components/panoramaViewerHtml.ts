@@ -1,7 +1,5 @@
 import { colors } from '../theme';
 import { LAB_UI } from '../config/variant';
-import { TOUR_PROJECTION_JS } from '../tours/projection';
-import type { Hotspot, ViewAngle } from '../tours/model';
 
 /**
  * Starting horizontal field of view for a full 360°. 95° on a portrait phone looks very wide
@@ -25,8 +23,7 @@ export function buildViewerHtml(
   height: number | null,
   haov?: number,
   vaov?: number,
-  loadTimeoutMs = 25000,
-  tour?: { hotspots: Hotspot[]; opening: ViewAngle }
+  loadTimeoutMs = 25000
 ): string {
   let effHaov = 360;
   let effVaov = 180;
@@ -64,8 +61,7 @@ export function buildViewerHtml(
     maxPitch,
     initialHfov,
     loadTimeoutMs,
-    tour: tour ?? null,
-  }).replace(/</g, '\\u003c');
+  });
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -84,8 +80,6 @@ export function buildViewerHtml(
       user-select: none;
       display: block;
     }
-    #tourHotspots { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
-    .tour-hotspot { position: absolute; transform: translate(-50%, -50%); pointer-events: auto; border: 1px solid rgba(255,255,255,.75); border-radius: 22px; background: ${colors.accent}; color: ${colors.accentInk}; padding: 8px 12px; font: 700 13px system-ui,sans-serif; box-shadow: 0 2px 8px #0009; white-space: nowrap; max-width: 180px; overflow:hidden; text-overflow:ellipsis; cursor:pointer; }
     #fallback {
       position: fixed;
       inset: 0;
@@ -113,7 +107,6 @@ export function buildViewerHtml(
 </head>
 <body>
   <canvas id="glCanvas"></canvas>
-  <div id="tourHotspots"></div>
   <div id="fallback" role="alert">
     <div class="msg">Unable to display this panorama.</div>
     <button id="retryBtn" type="button">Retry</button>
@@ -124,7 +117,7 @@ export function buildViewerHtml(
       var post = function (payload) {
         if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
           window.ReactNativeWebView.postMessage(JSON.stringify(payload));
-        } else if (CFG.tour && window.parent !== window) { window.parent.postMessage(payload, "*"); }
+        }
       };
 
       var canvas = document.getElementById('glCanvas');
@@ -132,7 +125,6 @@ export function buildViewerHtml(
         || canvas.getContext('experimental-webgl', { antialias: true, alpha: false });
 
       if (!gl) {
-        document.getElementById('fallback').style.display='flex';
         post({ type: 'error', message: 'WebGL is unavailable in this WebView.' });
         return;
       }
@@ -255,9 +247,9 @@ export function buildViewerHtml(
 
       var DEG2RAD = Math.PI / 180;
       var state = {
-        yaw: CFG.tour ? CFG.tour.opening.yawDeg : 0,
-        pitch: CFG.tour ? CFG.tour.opening.pitchDeg : 0,
-        hfov: CFG.tour ? (CFG.tour.opening.hfov || CFG.initialHfov) : CFG.initialHfov,
+        yaw: 0,
+        pitch: 0,
+        hfov: CFG.initialHfov,
         stereo: 0,
         tinyPlanet: false,
         autoRotate: false,
@@ -267,35 +259,6 @@ export function buildViewerHtml(
       };
 
       var anim = null;
-      ${TOUR_PROJECTION_JS}
-      var tourLayer = document.getElementById('tourHotspots'), tourButtons = [], placing = false;
-      window.__tourSetHotspots = function(hotspots) {
-        if (!CFG.tour) return;
-        tourLayer.replaceChildren(); tourButtons = [];
-        (hotspots || []).forEach(function(h) {
-          var button = document.createElement('button');
-          button.className = 'tour-hotspot'; button.type = 'button'; button.style.visibility='hidden';
-          button.textContent = (h.kind === 'info' ? 'i · ' : h.kind === 'stairs' ? '↕ ' : '→ ') + h.label;
-          button.setAttribute('aria-label', h.label);
-          button.addEventListener('click', function(e) { e.stopPropagation(); post({type:'tourHotspot',id:h.id}); });
-          tourLayer.appendChild(button); tourButtons.push({h:h,button:button});
-        });
-      };
-      window.__tourPlace = function(on) { placing = !!on; canvas.style.cursor = placing ? 'crosshair' : ''; };
-      window.__tourGetView = function() { post({type:'tourOpening',yawDeg:state.yaw,pitchDeg:state.pitch,hfov:state.hfov}); };
-      window.__tourSetView = function(view) { if (!CFG.tour) return; anim = null; state.tinyPlanet=false; state.stereo=0; state.velYaw=state.velPitch=0; state.yaw=clampYaw(view.yawDeg); state.pitch=clampPitch(view.pitchDeg); state.hfov=clampHfov(view.hfov||CFG.initialHfov); };
-      function layoutTourHotspots() {
-        if (!CFG.tour) return;
-        var w=canvas.clientWidth,h=canvas.clientHeight;
-        tourButtons.forEach(function(entry) {
-          var p=tourProject(entry.h.yawDeg,entry.h.pitchDeg,state,w,h);
-          var visible=p && p.x>=0 && p.x<=w && p.y>=0 && p.y<=h;
-          entry.button.style.visibility=visible?'visible':'hidden'; entry.button.style.display=visible?'block':'none';
-          if(visible) { entry.button.style.left=p.x+'px'; entry.button.style.top=p.y+'px'; }
-        });
-      }
-      if (CFG.tour) window.__tourSetHotspots(CFG.tour.hotspots);
-
 
       function clampYaw(y) {
         if (CFG.haov < 350) {
@@ -346,7 +309,6 @@ export function buildViewerHtml(
         gl.uniform1f(uHaovLoc, CFG.haov * DEG2RAD);
         gl.uniform1f(uVaovLoc, CFG.vaov * DEG2RAD);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        layoutTourHotspots();
       }
 
       var lastTickMs = performance.now();
@@ -522,20 +484,11 @@ export function buildViewerHtml(
       canvas.addEventListener('pointerdown', function (e) {
         tapDown = e.isPrimary === false ? null : { x: e.clientX, y: e.clientY, t: performance.now() };
       });
-      canvas.addEventListener('pointermove', function(e) {
-        if (CFG.tour && tapDown && (Math.abs(e.clientX-tapDown.x)+Math.abs(e.clientY-tapDown.y)>12)) tapDown=null;
-      });
-      canvas.addEventListener('pointercancel', function(){ if(CFG.tour)tapDown=null; });
-      function handleTap(e) {
+      canvas.addEventListener('click', function (e) {
         var d = tapDown; tapDown = null;
         if (!d || performance.now() - d.t > 500 || Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 12) return;
-        if (CFG.tour && placing) {
-          var a = tourUnproject(e.clientX,e.clientY,state,canvas.clientWidth,canvas.clientHeight);
-          post({type:'tourPlace',yawDeg:a.yawDeg,pitchDeg:a.pitchDeg}); return;
-        }
         if (isOnBadge(e.clientX, e.clientY)) post({ type: 'badgeTap' });
-      }
-      canvas.addEventListener(CFG.tour ? 'pointerup' : 'click', handleTap);
+      });
 
       function animateTo(targetPitch, targetHfov, targetStereo, durationMs, targetYaw) {
         state.velYaw = 0;
@@ -571,7 +524,7 @@ export function buildViewerHtml(
         if (state.tinyPlanet) {
           animateTo(-90, 275, 1.0, 480, 0);
         } else {
-          animateTo(CFG.tour ? CFG.tour.opening.pitchDeg : 0, CFG.tour ? (CFG.tour.opening.hfov || CFG.initialHfov) : CFG.initialHfov, 0.0, 480, CFG.tour ? CFG.tour.opening.yawDeg : 0);
+          animateTo(0, CFG.initialHfov, 0.0, 480, 0);
         }
       };
 

@@ -106,8 +106,3 @@ Ensure Hugin CLI binaries (`pto_gen`, `cpfind`, `cpclean`, `linefind`, `autoopti
 
 ### Mobile App (Expo / React Native)
 See [docs/SETUP.md](docs/SETUP.md).
-
-
-## Multi-floor virtual tours
-
-The mobile app includes the new multi-room tour workflow. See [Virtual Tour implementation and device QA](docs/VIRTUAL_TOUR_IMPLEMENTATION.md) for setup, capture, hotspot placement, floor plans, export and validation.

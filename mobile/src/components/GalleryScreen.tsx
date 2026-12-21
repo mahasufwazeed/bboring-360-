@@ -86,7 +86,6 @@ interface GalleryScreenProps {
   onOpen: (item: SavedPanoramaItem) => void;
   onDelete: (id: string) => void;
   onStartCapture: () => void;
-  onOpenTours: () => void;
   isGuest: boolean;
   onSignIn: () => void;
   onOpenCommunity: () => void;
@@ -103,7 +102,6 @@ export function GalleryScreen({
   onOpen,
   onDelete,
   onStartCapture,
-  onOpenTours,
   isGuest,
   onSignIn,
   onOpenCommunity,
@@ -243,9 +241,6 @@ export function GalleryScreen({
       <Text style={styles.title} accessibilityRole="header">
         Your <Text style={styles.titleAccent}>captures.</Text>
       </Text>
-      <Pressable onPress={onOpenTours} accessibilityRole="button" style={{flexDirection:'row',alignItems:'center',gap:10,padding:12,backgroundColor:colors.panel,borderWidth:1,borderColor:colors.accentBorder,borderRadius:12}}>
-        <Ionicons name="business-outline" color={colors.accent} size={21}/><Text style={{color:colors.textPrimary,fontWeight:'700',flex:1}}>Virtual tours</Text><Ionicons name="chevron-forward" color={colors.accent} size={18}/>
-      </Pressable>
     </View>
   );
 

@@ -14,8 +14,6 @@ import { DeleteAccountModal } from './src/components/DeleteAccountModal';
 import { ExploreScreen } from './src/components/ExploreScreen';
 import { GalleryScreen } from './src/components/GalleryScreen';
 import { GuidedCaptureScreen } from './src/components/GuidedCaptureScreen';
-import { ToursModal } from './src/tours/ToursModal';
-import { attachCompletedRoom, markTourCaptureJob, reconcileTourScans } from './src/tours/storage';
 import { HomeScreen } from './src/components/HomeScreen';
 import { ManageAccountScreen } from './src/components/ManageAccountScreen';
 import { ManageSubscriptionScreen } from './src/components/ManageSubscriptionScreen';
@@ -171,9 +169,6 @@ function StudioRoot() {
   const [savedPanoramas, setSavedPanoramas] = useState<SavedPanoramaItem[]>([]);
   const [activePanorama, setActivePanorama] = useState<PanoramaHistoryItem | null>(null);
   const [viewerVisible, setViewerVisible] = useState(false);
-  const [toursOpen, setToursOpen] = useState(false);
-  const tourCaptureDraftRef = useRef<string | null>(null);
-  const returnToTourRef = useRef(false);
 
   // Unfinished captures kept on the phone, and the one the current photos belong to.
   const [captureDrafts, setCaptureDrafts] = useState<CaptureDraft[]>([]);
@@ -209,17 +204,15 @@ function StudioRoot() {
   useEffect(() => {
     let active = true;
     loadGallery()
-      .then(async (items) => {
-        await reconcileTourScans(items).catch(() => {});
+      .then((items) => {
         if (active) setSavedPanoramas(items);
       })
       .catch(() => {});
     // Finish any scan whose gallery download did not complete last time (stall, app killed).
     const finishPendingSaves = () => {
       retryPendingGallerySaves()
-        .then(async (saved) => {
+        .then((saved) => {
           if (!active || saved.length === 0) return;
-          await reconcileTourScans(saved).catch(() => {});
           const ids = new Set(saved.map((s) => s.id));
           setSavedPanoramas((prev) => [...saved, ...prev.filter((e) => !ids.has(e.id))]);
           void deleteDraftsForJobs(saved.map((s) => s.jobId)).then(refreshDrafts);
@@ -335,7 +328,6 @@ function StudioRoot() {
       await signOut(auth);
     }
     setActiveScreen('home');
-    setToursOpen(false);
     setUser(null);
   }, []);
 
@@ -453,13 +445,11 @@ function StudioRoot() {
       setAutoSubmitted(false);
       setActiveScreen('gallery');
       setActivePanorama(historyItem);
-      returnToTourRef.current = Boolean(draftId && draftId === tourCaptureDraftRef.current);
       setViewerVisible(true);
 
       // Auto-save every finished stitch to the in-app gallery (JPEG bytes kept intact).
       savePanoramaToGallery(historyItem)
-        .then(async (saved) => {
-          await attachCompletedRoom(draftId, saved).catch(() => {});
+        .then((saved) => {
           setSavedPanoramas((prev) => [saved, ...prev.filter((e) => e.id !== saved.id)]);
           // The photos are only needed until the finished 360° is safely on the phone.
           if (draftId) void deleteCaptureDrafts([draftId]).then(refreshDrafts);
@@ -578,7 +568,7 @@ function StudioRoot() {
         const seconds = Math.max(1, Math.round((Date.now() - job.startedAt) / 1000));
         const older = resolveStitchResponseToHistoryItem(job.result, job.serverUrl, job.frameCount, seconds);
         await savePanoramaToGallery(older)
-          .then(async (saved) => {await attachCompletedRoom(job.draftId, saved).catch(() => {});setSavedPanoramas((prev) => [saved, ...prev.filter((e) => e.id !== saved.id)]);})
+          .then((saved) => setSavedPanoramas((prev) => [saved, ...prev.filter((e) => e.id !== saved.id)]))
           .catch(() => {}); // kept as a pending save: tried again the next time the app opens
       }
       if (job.status === 'completed' || job.status === 'failed') await clearActiveStitchJob(job.jobId);
@@ -741,7 +731,6 @@ function StudioRoot() {
             draftId: draftId ?? undefined,
           };
           queuedJobRef.current = record;
-          void markTourCaptureJob(draftId, jobId).catch(() => {});
           void saveActiveStitchJob(record);
           void registerBackgroundStitchFetch();
         },
@@ -884,21 +873,7 @@ function StudioRoot() {
     if (stitchProgress) return;
     if (!ensureSignedInForScan()) return;
     setStitchError(null);
-    tourCaptureDraftRef.current = null;
     draftIdRef.current = null; // the previous capture stays in the Library
-    setFrames([]);
-    resetAutoSubmit();
-    setPostureModalMode('enter-camera');
-  }, [ensureSignedInForScan, resetAutoSubmit, stitchProgress]);
-
-  // Room capture uses exactly the existing guided camera and stitch flow. The room's draft
-  // id is saved before opening the camera, so background completion can attach the result.
-  const handleStartTourCapture = useCallback((draftId: string) => {
-    if (stitchProgress || !ensureSignedInForScan()) return;
-    setToursOpen(false);
-    setStitchError(null);
-    draftIdRef.current = draftId;
-    tourCaptureDraftRef.current = draftId;
     setFrames([]);
     resetAutoSubmit();
     setPostureModalMode('enter-camera');
@@ -1022,7 +997,6 @@ function StudioRoot() {
                     }}
                     onDelete={handleDeleteFromGallery}
                     onStartCapture={handleStartGuidedCapture}
-                    onOpenTours={() => setToursOpen(true)}
                     isGuest={user.mode === 'guest'}
                     onSignIn={() => void handleSignOut()}
                     onOpenCommunity={() => setActiveScreen('explore')}
@@ -1078,7 +1052,6 @@ function StudioRoot() {
                     stitchProgress={stitchProgress}
                     stitchError={stitchError}
                     onStartCapture={handleStartGuidedCapture}
-                    onOpenTours={() => setToursOpen(true)}
                     onUploadGallery={() => void handleUploadGalleryAndStitch()}
                     onOpenGuide={() => setPostureModalMode('tips')}
                     onOpenProfile={() => setActiveScreen('profile')}
@@ -1128,8 +1101,6 @@ function StudioRoot() {
               }}
             />
 
-            <ToursModal visible={toursOpen && !viewerVisible} scans={savedPanoramas} captureDisabled={Boolean(stitchProgress)} onClose={() => setToursOpen(false)} onCapture={handleStartTourCapture} />
-
             <PanoramaViewerModal
               visible={viewerVisible}
               item={activePanorama}
@@ -1141,7 +1112,7 @@ function StudioRoot() {
                   : null
               }
               onDelete={handleDeleteFromGallery}
-              onClose={() => {setViewerVisible(false);if(returnToTourRef.current){returnToTourRef.current=false;setToursOpen(true);}}}
+              onClose={() => setViewerVisible(false)}
             />
           </>
         ) : !slidesSeen ? (

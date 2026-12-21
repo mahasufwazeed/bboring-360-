@@ -41,8 +41,6 @@
   "devDependencies": {
     "@types/jpeg-js": "^0.3.0",
     "@types/react": "~19.3.0",
-    "eslint": "^9.0.0",
-    "eslint-config-expo": "~58.0.4",
     "typescript": "~6.0.3"
   },
   "scripts": {
@@ -50,11 +48,7 @@
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "web": "expo start --web",
-    "lint": "expo lint",
-    "typecheck": "tsc --noEmit",
-    "test:tours": "node --test tests/virtualTours.test.cjs",
-    "lint:tours": "eslint src/tours src/components/panoramaViewerHtml.ts"
+    "web": "expo start --web"
   },
   "private": true,
   "expo": {
