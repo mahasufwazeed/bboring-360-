@@ -3,6 +3,7 @@ import { AccessibilityInfo, Animated, Easing, Modal, PanResponder, Platform, Pre
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { colors as c } from '../theme';
+import { TourIntro } from './TourIntro';
 
 type Topic = { title: string; icon: React.ComponentProps<typeof Ionicons>['name']; path: string[]; steps: string[]; tip: string };
 export const topics: Topic[] = [
@@ -269,6 +270,7 @@ export function TourManual({initial, close}: {initial:number; close:()=>void}) {
   const [page,setPage]=useState(initial);
   const [dir,setDir]=useState(0);
   const [index,setIndex]=useState(false);
+  const [watch,setWatch]=useState(false);
   const insets=useSafeAreaInsets();
   const reduce=useReduceMotion();
   const topic=topics[page]!;
@@ -284,12 +286,16 @@ export function TourManual({initial, close}: {initial:number; close:()=>void}) {
     },
   }),[index,page,go]);
   return <Modal visible animationType="fade" presentationStyle="fullScreen" statusBarTranslucent onRequestClose={back}>
+    {watch&&<TourIntro initial={page} doneLabel="Back to the manual" onDone={()=>setWatch(false)}/>}
     <View style={[s.root,{paddingTop:insets.top+4,paddingBottom:Math.max(insets.bottom,10)}]}>
       <View style={s.bar}>
         <Pressable accessibilityRole="button" onPress={()=>setIndex(!index)} style={s.control}>
           <Ionicons name={index?'arrow-back':'list-outline'} size={22} color={c.accent}/>
           <Text style={s.link}>{index?'Back':'Topics'}</Text>
         </Pressable>
+        {!index&&<Pressable accessibilityRole="button" accessibilityLabel="Watch this step animated" onPress={()=>setWatch(true)} style={({pressed})=>[s.control,s.watch,pressed&&s.pressed]}>
+          <Ionicons name="play-circle" size={20} color={c.accentInk}/><Text style={[s.link,{color:c.accentInk}]}>Watch</Text>
+        </Pressable>}
         <Pressable accessibilityRole="button" accessibilityLabel="Close user manual" onPress={close} style={s.control}>
           <Text style={s.link}>Close</Text><Ionicons name="close" color={c.accent} size={21}/>
         </Pressable>
@@ -329,6 +335,7 @@ const s=StyleSheet.create({
   control:{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:6,minHeight:46,flexShrink:1},
   next:{borderRadius:14,paddingHorizontal:26,backgroundColor:c.accent,shadowColor:c.accent,shadowOpacity:0.35,shadowRadius:12,shadowOffset:{width:0,height:4},elevation:4},
   pressed:{opacity:0.85,transform:[{scale:0.96}]},
+  watch:{minHeight:36,borderRadius:18,paddingHorizontal:14,backgroundColor:c.accent},
   seg:{flex:1,height:5,borderRadius:3,backgroundColor:c.borderStrong,overflow:'hidden'},
   segFill:{position:'absolute',left:0,top:0,bottom:0,width:'100%',borderRadius:3,backgroundColor:c.accent},
   numWrap:{width:28,height:28,borderRadius:14,alignItems:'center',justifyContent:'center',backgroundColor:c.accent},

@@ -12,6 +12,8 @@ import { newDraftId } from '../services/captureDrafts';
 import { addFloor, addRoom, angle, createTour, eligibleScan, graphEdges, newId, PROPERTY_TYPES, reachableRooms, removeFloor, removeRooms, reorder, updateRoom, type Hotspot, type PropertyType, type Room, type Tour, type ViewAngle } from './model';
 import { deleteTour, loadTours, saveTour } from './storage';
 import { TourManual } from './TourManual';
+import { TourIntro } from './TourIntro';
+import { loadTourIntroSeen, saveTourIntroSeen } from '../services/firstRun';
 import { FloorPlan } from './FloorPlan';
 import { TourViewer } from './TourViewer';
 import { exportTour } from './exportTour';
@@ -67,6 +69,15 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
     })();
     return()=>{active=false;};
   },[visible,scans.length]);
+  // First visit: play the cartoon intro once.
+  const [intro,setIntro]=useState(false);
+  useEffect(()=>{
+    if(!visible)return;
+    let live=true;
+    void loadTourIntroSeen().then(seen=>{if(live&&!seen)setIntro(true);});
+    return()=>{live=false;};
+  },[visible]);
+  const closeIntro=(start:boolean)=>{setIntro(false);void saveTourIntroSeen();if(start){setSelected(null);setNewProperty(true);}};
   const tour=tours.find(t=>t.id===selected);
   const floor=tour?.floors.find(f=>f.id===floorId)||tour?.floors[0];
   const room=tour?.rooms.find(r=>r.id===roomId);
@@ -147,6 +158,7 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
         <Btn label="Help" onPress={()=>openManual(page==='preview'?8:page==='hotspots'?5:!tour?0:!room?2:!scan?3:5)}/>
       </View>
       {manual!==null?<TourManual initial={manual} close={()=>setManual(null)}/>:null}
+      {intro?<TourIntro onDone={closeIntro}/>:null}
       {loadError?<View style={s.content}><Text style={s.error}>{loadError}</Text><Btn label="Close" onPress={onClose}/></View>:loading?<ActivityIndicator style={{margin:20}} color={colors.accent}/>:null}
       {!loadError&&!loading&&page!=='edit'&&tour&&room?<>
         <Text style={[s.meta,{paddingHorizontal:16,paddingBottom:8}]}>{getFloorName(room.floorId)} · {room.name}</Text>
@@ -174,6 +186,11 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
           <Pressable accessibilityRole="button" onPress={()=>openManual(0)} style={s.listItem}>
             <Ionicons name="book-outline" color={colors.accent} size={23}/>
             <Text style={[s.itemTitle,{flex:1}]}>Virtual tour user manual</Text>
+            <Ionicons name="chevron-forward" color={colors.textSecondary} size={19}/>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={()=>{Keyboard.dismiss();setIntro(true);}} style={s.listItem}>
+            <Ionicons name="play-circle-outline" color={colors.accent} size={23}/>
+            <Text style={[s.itemTitle,{flex:1}]}>How virtual tours work</Text>
             <Ionicons name="chevron-forward" color={colors.textSecondary} size={19}/>
           </Pressable>
           <Btn primary label="+ Create property" onPress={()=>setNewProperty(true)}/>
