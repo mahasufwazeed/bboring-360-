@@ -1,0 +1,104 @@
+{
+  "expo": {
+    "name": "Boring360",
+    "slug": "boring360",
+    "scheme": [
+      "boring360",
+      "com.boring360.app"
+    ],
+    "version": "1.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#21422F",
+    "ios": {
+      "bundleIdentifier": "com.vijayshriram.boring360",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSMotionUsageDescription": "Allow Boring360 to use motion sensors for 360Â° gyroscope look."
+      }
+    },
+    "android": {
+      "package": "com.boring360.app",
+      "versionCode": 14,
+      "googleServicesFile": "./google-services.json",
+      "adaptiveIcon": {
+        "backgroundColor": "#21422F",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.ACTIVITY_RECOGNITION",
+        "android.permission.READ_MEDIA_IMAGES"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Boring360 to select overlapping photos for 360Â° stitching.",
+          "cameraPermission": "Allow Boring360 to capture overlapping photos for 360Â° stitching.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Allow Boring360 to access your photo library.",
+          "savePhotosPermission": "Allow Boring360 to save stitched 360Â° panoramas to your gallery.",
+          "granularPermissions": [
+            "photo"
+          ]
+        }
+      ],
+      "expo-sharing",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Boring360 to use your camera for guided 360Â° sphere capture.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": false
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": false
+          }
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 160,
+          "resizeMode": "contain",
+          "backgroundColor": "#07422A"
+        }
+      ],
+      "expo-web-browser",
+      "@react-native-google-signin/google-signin",
+      [
+        "expo-notifications",
+        {
+          "color": "#A0EA3D",
+          "defaultChannel": "boring360-stitch"
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "eecc9b50-054c-42e5-82a7-a16fdd7209f1"
+      }
+    },
+    "owner": "vjshriram157"
+  }
+}

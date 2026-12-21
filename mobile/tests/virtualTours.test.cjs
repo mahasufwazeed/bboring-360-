@@ -1,0 +1,117 @@
+// Run: node --test tests/virtualTours.test.cjs
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const Module=require('node:module');
+const ts=require('typescript');
+const path=require('node:path');
+const memory=new Map();
+const load=Module._load;
+Module._load=function(name,...args){
+  if(name==='@react-native-async-storage/async-storage')return {getItem:async k=>memory.get(k)||null,setItem:async(k,v)=>{memory.set(k,v);}};
+  if(name==='react-native')return {Platform:{select:v=>v.default,OS:'android'}};
+  if(['expo-file-system','expo-image-manipulator','expo-sharing'].includes(name))return {};
+  return load.call(this,name,...args);
+};
+require.extensions['.ts']=(mod,filename)=>mod._compile(ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText,filename);
+global.__DEV__=false;
+const model=require('../src/tours/model.ts');
+const storage=require('../src/tours/storage.ts');
+const {TOUR_PROJECTION_JS}=require('../src/tours/projection.ts');
+const {zipLocal,zipCentral,zipEnd,crc32}=require('../src/tours/zip.ts');
+const {buildViewerHtml}=require('../src/components/panoramaViewerHtml.ts');
+const {browserTemplate,HTML_START,HTML_RUN,safeJson}=require('../src/tours/exportTour.ts');
+const projections=new Function(TOUR_PROJECTION_JS+'; return {tourProject,tourUnproject};')();
+function delta(a,b){return Math.abs(model.wrapYaw(a-b));}
+test('3-room, two-floor graph, removal, starting scene and partial-scan filtering',()=>{
+  let t=model.createTour('Sky Garden','Villa');t=model.addFloor(t,'First Floor');
+  t=model.addRoom(t,t.floors[0].id,'Living');t=model.addRoom(t,t.floors[0].id,'Kitchen');t=model.addRoom(t,t.floors[1].id,'Landing');
+  const [a,b,c]=t.rooms;
+  const h=(target,kind='room')=>({id:model.newId(),kind,label:'go',targetRoomId:target,yawDeg:179,pitchDeg:0});
+  t=model.updateRoom(t,a.id,{hotspots:[h(b.id),h(c.id,'stairs')]});
+  t=model.updateRoom(t,b.id,{hotspots:[h(a.id),h(c.id,'stairs')]});
+  assert.equal(model.graphEdges(t).length,4);assert.equal(model.reachableRooms(t,a.id).size,3);
+  t=model.removeFloor(t,t.floors[1].id);assert.equal(t.rooms.length,2);assert.equal(model.graphEdges(t).length,2);
+  t=model.removeRooms(t,[a.id]);assert.equal(t.startRoomId,b.id);assert.equal(model.graphEdges(t).length,0);
+  assert.equal(model.eligibleScan({isPartial:true}),false);assert.equal(model.eligibleScan({isPartial:false,haov:200}),false);
+  assert.equal(model.eligibleScan({isPartial:false,haov:360,vaov:180}),true);
+});
+test('screen/sphere round-trip matches shader across seams, poles, zoom and tiny planet',()=>{
+  for(const state of [{yaw:179,pitch:0,hfov:55,stereo:0},{yaw:-179,pitch:89.5,hfov:95,stereo:0},{yaw:90,pitch:-90,hfov:275,stereo:1},{yaw:-60,pitch:-30,hfov:180,stereo:.5}]){
+    for(const [x,y] of [[20,20],[200,400],[380,30],[200,780],[60,550]]){
+      const a=projections.tourUnproject(x,y,state,400,800);
+      assert.ok(Number.isFinite(a.yawDeg)&&Number.isFinite(a.pitchDeg));
+      const p=projections.tourProject(a.yawDeg,a.pitchDeg,state,400,800);
+      assert.ok(p);assert.ok(Math.abs(p.x-x)<1e-6&&Math.abs(p.y-y)<1e-6,JSON.stringify({p,x,y,state}));
+    }
+  }
+  const seam=projections.tourProject(-179,0,{yaw:179,pitch:0,hfov:55,stereo:0},400,800);
+  assert.ok(seam.x>200&&seam.x<220);
+  for(const p of [-90,90]){
+    const point=projections.tourProject(179,p,{yaw:-179,pitch:p,hfov:55,stereo:0},400,800);
+    assert.ok(Math.abs(point.x-200)<1e-6&&Math.abs(point.y-400)<1e-6);
+  }
+});
+test('persistent tours, capture job recovery and deleted-room links',async()=>{
+  let t=model.createTour('Hotel','Hotel');t=model.addRoom(t,t.floors[0].id,'Lobby');
+  const room=t.rooms[0];t=model.updateRoom(t,room.id,{captureDraftId:'draft-1'});
+  await storage.saveTour(t);await storage.markTourCaptureJob('draft-1','job-1');
+  await storage.reconcileTourScans([{id:'scan-1',jobId:'job-1',isPartial:false,isFull360:true}]);
+  let [reopened]=await storage.loadTours();assert.equal(reopened.rooms[0].scanId,'scan-1');assert.equal(reopened.rooms[0].captureDraftId,undefined);
+  await storage.saveTour(model.updateRoom(reopened,room.id,{captureDraftId:'draft-2'}));
+  await storage.attachCompletedRoom('draft-2',{id:'partial',jobId:'job-2',isPartial:true});
+  [reopened]=await storage.loadTours();assert.equal(reopened.rooms[0].scanId,'scan-1');
+  await storage.deleteTour(t.id);assert.equal((await storage.loadTours()).length,0);
+});
+test('normal and tour viewer JS parses; unsafe label is escaped',()=>{
+  for(const options of [undefined,{opening:{yawDeg:0,pitchDeg:0},hotspots:[{id:'h',kind:'info',yawDeg:0,pitchDeg:0,label:'</script><script>alert(1)</script>'}]}]){
+    const html=buildViewerHtml('data:image/jpeg;base64,AA',4096,2048,360,180,25000,options);
+    const scripts=Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g));
+    assert.equal(scripts.length,1);assert.doesNotThrow(()=>new vm.Script(scripts[0][1]));
+  }
+  const template=browserTemplate();assert.ok(template.includes('__B360_TOUR_CONFIG__'));assert.ok(template.includes('__B360_IMAGE__'));
+  assert.doesNotThrow(()=>new vm.Script(HTML_RUN.match(/<script>([\s\S]*?)<\/script>/)[1]));
+  assert.ok(!safeJson({label:'</script>'}).includes('</script>'));
+});
+test('ZIP headers carry correct signatures, CRC and UTF-8 paths',()=>{
+  const name=Buffer.from('scenes/one/tile-0-0.jpg'),data=Buffer.from('123456789');
+  assert.equal(crc32(data),0xcbf43926);
+  const local=zipLocal(name,data.length,crc32(data)),central=zipCentral(name,data.length,crc32(data),0);
+  const end=zipEnd(1,central.length,local.length+data.length);
+  const all=Buffer.concat([local,data,central,end]);
+  assert.equal(all.readUInt32LE(0),0x04034b50);assert.equal(all.readUInt32LE(all.length-22),0x06054b50);
+  if(process.env.B360_TEST_ZIP)fs.writeFileSync(process.env.B360_TEST_ZIP,all);
+});
+// Optional browser fixture: actual exported shell, synthetic JPEG tiles only, no user photos.
+if(process.env.B360_BROWSER_FIXTURE){
+  const jpeg=require('jpeg-js');
+  const tile=Buffer.alloc(32*32*4);
+  const colors=[[80,160,110],[130,160,80],[100,130,180],[200,160,120],[175,110,100],[90,130,165],[140,190,110],[150,150,130]];
+  const encoded=colors.map(c=>{for(let i=0;i<tile.length;i+=4){tile[i]=c[0];tile[i+1]=c[1];tile[i+2]=c[2];tile[i+3]=255;}return jpeg.encode({data:tile,width:32,height:32},90).data.toString('base64');});
+  const make=(id,name,floorId,target)=>({id,name,floorId,x:.5,y:.5,opening:{yawDeg:0,pitchDeg:0,hfov:55},hotspots:[{id:'next-'+id,kind:'room',label:'Next room',targetRoomId:target,yawDeg:0,pitchDeg:0}],width:128,height:64,tiles:encoded.map((_,i)=>({x:(i%4)*32,y:Math.floor(i/4)*32,width:32,height:32}))});
+  const tour={name:'Browser fixture',floors:[{id:'g',name:'Ground'},{id:'f',name:'First'}],startScene:'a',scenes:[make('a','Living','g','b'),make('b','Landing','f','a')]};
+  const html=HTML_START+'<script type="application/json" id="viewer-template">'+safeJson(browserTemplate())+'</script>'+tour.scenes.map(s=>'<script type="application/json" id="tiles-'+s.id+'">'+safeJson(encoded)+'</script>').join('')+'<script type="application/json" id="tour-data">'+safeJson(tour)+'</script>'+HTML_RUN.replace('</body>',`<script>
+  let step=0; window.addEventListener('message',e=>{if(e.data?.type!=='loaded')return;const frame=document.getElementById('view');if(step===0){step=1;setTimeout(()=>frame.contentDocument.querySelector('.tour-hotspot').click(),50);}else if(step===1){step=2;document.body.setAttribute('data-test','passed');}});
+  </script></body>`);
+  fs.writeFileSync(process.env.B360_BROWSER_FIXTURE,html);
+}
+test('offline viewer controller decodes one room at a time and follows cross-floor hotspots',async()=>{
+  const scene=(id,floorId,target)=>({id,name:id,floorId,x:.5,y:.5,opening:{yawDeg:0,pitchDeg:0,hfov:55},hotspots:[{id:'link',kind:'stairs',label:'Next',yawDeg:0,pitchDeg:0,targetRoomId:target}],tiles:Array.from({length:8},(_,i)=>({x:i,y:0,width:1,height:1})),width:8,height:1});
+  let decodes=0;
+  const make=()=>({children:[],style:{},textContent:'',classList:{toggle(){}},append(n){this.children.push(n)},replaceChildren(){this.children=[]},setAttribute(){},getContext(){return {drawImage(){}}},toDataURL(){return 'data:image/jpeg;base64,fixture'}});
+  const els=Object.fromEntries(['title','floors','strip','map','view','status','note','plan','planet','reset','tour-data','viewer-template','tiles-a','tiles-b'].map(id=>[id,make()]));
+  els['tour-data'].textContent=JSON.stringify({name:'test',startScene:'a',floors:[{id:'ground',name:'Ground'},{id:'upper',name:'Upper'}],scenes:[scene('a','ground','b'),scene('b','upper','a')]});
+  els['viewer-template'].textContent=JSON.stringify(browserTemplate());
+  els['tiles-a'].textContent=els['tiles-b'].textContent=JSON.stringify(Array(8).fill('fixture'));
+  els.view.contentWindow={};
+  let listener;
+  const ctx={document:{getElementById:id=>els[id],createElement:make,createElementNS:make},window:{addEventListener:(_,fn)=>{listener=fn}},Image:class{async decode(){decodes++;}}};
+  vm.runInNewContext(HTML_RUN.match(/<script>([\s\S]*?)<\/script>/)[1],ctx);
+  await new Promise(setImmediate);
+  assert.equal(decodes,8);assert.equal(els.floors.value,'ground');
+  assert.ok(els.view.srcdoc.includes('data:image/jpeg;base64,fixture'));
+  listener({source:els.view.contentWindow,data:{type:'tourHotspot',id:'link'}});
+  await new Promise(setImmediate);
+  assert.equal(decodes,16);assert.equal(els.floors.value,'upper');
+});

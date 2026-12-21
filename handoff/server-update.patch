@@ -1,0 +1,771 @@
+diff --git a/server/src/__tests__/proRequests.test.ts b/server/src/__tests__/proRequests.test.ts
+new file mode 100644
+index 0000000..eb3d205
+--- /dev/null
++++ b/server/src/__tests__/proRequests.test.ts
+@@ -0,0 +1,136 @@
++import {afterAll, beforeAll, describe, expect, it} from 'vitest';
++import type {FastifyInstance} from 'fastify';
++import {buildApp} from '../app.js';
++import {Db} from '../db.js';
++import {loadConfig} from '../config.js';
++import {accountHash} from '../scanQuota.js';
++
++const ADMIN_TOKEN = 'test-admin-token-0123456789abcdef';
++
++describe('Pro requests', () => {
++  let app: FastifyInstance;
++  let db: Db;
++  let alice = '';
++  let bob = '';
++  const auth = (sub: string) => ({authorization: `Bearer ${app.jwt.sign({sub})}`});
++
++  beforeAll(async () => {
++    const config = loadConfig({
++      ...process.env,
++      DEV_NO_AUTH: 'false',
++      FREE_SCAN_LIMIT: '12',
++      ADMIN_TOKEN,
++    });
++    db = new Db();
++    app = buildApp({config, db, storage: null});
++    await app.ready();
++    alice = (await db.upsertUser({email: 'alice@example.com', name: 'Alice', handle: '@alice'})).id;
++    bob = (await db.upsertUser({email: 'bob@example.com', name: 'Bob', handle: '@bob'})).id;
++    for (let i = 0; i < 12; i++) {
++      await db.recordScan(accountHash('alice@example.com'), `job-${i}`);
++    }
++  });
++
++  afterAll(async () => {
++    await app.close();
++    await db.close();
++  });
++
++  it('needs a login', async () => {
++    const res = await app.inject({
++      method: 'POST',
++      url: '/v1/pro-requests',
++      payload: {name: 'X', email: 'x@example.com'},
++    });
++    expect(res.statusCode).toBe(401);
++  });
++
++  it('rejects a bad email', async () => {
++    const res = await app.inject({
++      method: 'POST',
++      url: '/v1/pro-requests',
++      headers: auth(alice),
++      payload: {name: 'Alice', email: 'not-an-email'},
++    });
++    expect(res.statusCode).toBe(400);
++  });
++
++  it('saves the request with the scan count', async () => {
++    const res = await app.inject({
++      method: 'POST',
++      url: '/v1/pro-requests',
++      headers: auth(alice),
++      payload: {name: 'Alice', email: 'alice@example.com', phone: '98765 43210', message: 'Need 50'},
++    });
++    expect(res.statusCode).toBe(201);
++    const [saved] = await db.listProRequests();
++    expect(saved).toMatchObject({
++      user_id: alice,
++      name: 'Alice',
++      phone: '98765 43210',
++      message: 'Need 50',
++      scans_used: 12,
++      scans_limit: 12,
++      status: 'new',
++    });
++  });
++
++  it('a second tap soon after returns the first request instead of a new one', async () => {
++    const before = (await db.listProRequests()).length;
++    const res = await app.inject({
++      method: 'POST',
++      url: '/v1/pro-requests',
++      headers: auth(alice),
++      payload: {name: 'Alice', email: 'alice@example.com'},
++    });
++    expect(res.statusCode).toBe(200);
++    expect(res.json()).toMatchObject({ok: true, duplicate: true});
++    expect((await db.listProRequests()).length).toBe(before);
++  });
++
++  it('lets the team read requests only with the admin token', async () => {
++    await app.inject({
++      method: 'POST',
++      url: '/v1/pro-requests',
++      headers: auth(bob),
++      payload: {name: 'Bob', email: 'bob@example.com'},
++    });
++    const denied = await app.inject({method: 'GET', url: '/v1/admin/pro-requests'});
++    expect(denied.statusCode).toBe(401);
++    const wrong = await app.inject({
++      method: 'GET',
++      url: '/v1/admin/pro-requests',
++      headers: {'x-admin-token': 'wrong'},
++    });
++    expect(wrong.statusCode).toBe(401);
++    const ok = await app.inject({
++      method: 'GET',
++      url: '/v1/admin/pro-requests',
++      headers: {'x-admin-token': ADMIN_TOKEN},
++    });
++    expect(ok.statusCode).toBe(200);
++    expect(ok.json().requests.map((r: {name: string}) => r.name)).toEqual(['Bob', 'Alice']);
++  });
++
++  it('deleting an account deletes its Pro requests', async () => {
++    const res = await app.inject({method: 'DELETE', url: '/v1/account', headers: auth(alice)});
++    expect(res.statusCode).toBe(200);
++    expect((await db.listProRequests()).map(r => r.name)).toEqual(['Bob']);
++  });
++});
++
++describe('Pro request admin route without ADMIN_TOKEN', () => {
++  it('is turned off', async () => {
++    const env: NodeJS.ProcessEnv = {...process.env, DEV_NO_AUTH: 'false'};
++    delete env.ADMIN_TOKEN;
++    const app = buildApp({config: loadConfig(env), db: new Db(), storage: null});
++    await app.ready();
++    const res = await app.inject({
++      method: 'GET',
++      url: '/v1/admin/pro-requests',
++      headers: {'x-admin-token': 'anything-at-all-here-0123456789'},
++    });
++    expect(res.statusCode).toBe(404);
++    await app.close();
++  });
++});
+diff --git a/server/src/__tests__/profileVisibility.test.ts b/server/src/__tests__/profileVisibility.test.ts
+new file mode 100644
+index 0000000..417c05b
+--- /dev/null
++++ b/server/src/__tests__/profileVisibility.test.ts
+@@ -0,0 +1,82 @@
++import {afterEach, beforeEach, describe, expect, it} from 'vitest';
++import type {FastifyInstance} from 'fastify';
++import {buildApp} from '../app.js';
++import {loadConfig} from '../config.js';
++import {Db} from '../db.js';
++import {userFromToken} from '../services/firebaseAdmin.js';
++
++describe('profile visibility', () => {
++  let app: FastifyInstance;
++  let db: Db;
++  let alice = '';
++  let bob = '';
++  let postId = '';
++
++  beforeEach(async () => {
++    db = new Db();
++    app = buildApp({config: loadConfig({...process.env, DEV_NO_AUTH: 'false'}), db, storage: null});
++    await app.ready();
++    alice = (await db.upsertUser({email: 'alice@example.com', name: 'Alice'})).id;
++    bob = (await db.upsertUser({email: 'bob@example.com', name: 'Bob'})).id;
++    postId = (
++      await db.createCommunityPost({
++        userId: alice, userName: 'Alice', userHandle: '@alice', title: 'Home', panoramaUrl: 'https://x/y.jpg',
++      })
++    ).id;
++  });
++
++  afterEach(async () => {
++    await app.close();
++    await db.close();
++  });
++
++  const call = async (method: 'GET' | 'POST' | 'PUT', url: string, as?: string, payload?: object) =>
++    app.inject({method, url, payload, headers: as ? {authorization: `Bearer ${app.jwt.sign({sub: as})}`} : {}});
++  const setVisibility = (visibility: string, as?: string) => call('PUT', '/v1/account/visibility', as, {visibility});
++  const feedSize = async (as?: string) => (await call('GET', '/v1/community/feed', as)).json().posts.length;
++
++  it('is public by default and is reported with the account', async () => {
++    expect(await feedSize()).toBe(1);
++    expect((await call('GET', '/v1/auth/me', alice)).json().user.profile_visibility).toBe('public');
++  });
++
++  it('hides every way to reach a private profile\'s posts, except for the author', async () => {
++    expect((await setVisibility('private', alice)).statusCode).toBe(200);
++
++    expect(await feedSize()).toBe(0);
++    expect(await feedSize(bob)).toBe(0);
++    for (const url of [`/p/${postId}`, `/p/${postId}/image`, `/v1/community/posts/${postId}`, `/v1/community/posts/${postId}/comments`]) {
++      expect((await call('GET', url)).statusCode).toBe(404);
++    }
++    expect((await call('GET', `/v1/community/posts/${postId}`, bob)).statusCode).toBe(404);
++    expect((await call('POST', `/v1/community/posts/${postId}/like`, bob, {})).statusCode).toBe(404);
++    expect((await call('POST', `/v1/community/posts/${postId}/comments`, bob, {content: 'hi'})).statusCode).toBe(404);
++
++    const own = (await call('GET', '/v1/community/feed', alice)).json().posts;
++    expect(own).toHaveLength(1);
++    expect(own[0].author_private).toBe(true);
++    expect((await call('GET', `/v1/community/posts/${postId}/comments`, alice)).statusCode).toBe(200);
++  });
++
++  it('survives signing in again, and can be switched back', async () => {
++    await setVisibility('private', alice);
++    await db.upsertUser({email: 'alice@example.com', name: 'Alice'});
++    expect(await feedSize()).toBe(0);
++    await setVisibility('public', alice);
++    expect(await feedSize()).toBe(1);
++  });
++
++  it('needs a login and a valid value', async () => {
++    expect((await setVisibility('private')).statusCode).toBe(401);
++    expect((await setVisibility('friends', alice)).statusCode).toBe(400);
++  });
++});
++
++describe('userFromToken', () => {
++  it('only accepts a verified email address', () => {
++    expect(userFromToken({uid: '1', email: 'a@b.com', email_verified: true, name: 'A'})).toMatchObject({email: 'a@b.com', name: 'A'});
++    expect(() => userFromToken({uid: '1', email: 'a@b.com', email_verified: false})).toThrow(/not verified/);
++    expect(() => userFromToken({uid: '1', email: 'a@b.com'})).toThrow(/not verified/);
++    expect(() => userFromToken({uid: '1', email_verified: true})).toThrow();
++  });
++});
+diff --git a/server/src/app.ts b/server/src/app.ts
+index 6b60b5d..6ce5c9b 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -17,6 +17,7 @@ import {registerPublicTourRoutes} from './routes/publicTours.js';
+ import {registerCommunityRoutes} from './routes/community.js';
+ import {registerAccountRoutes} from './routes/account.js';
+ import {registerAuthRoutes} from './routes/auth.js';
++import {registerProRequestRoutes} from './routes/proRequests.js';
+ 
+ declare module '@fastify/jwt' {
+   interface FastifyJWT {
+@@ -69,6 +70,8 @@ export function buildApp({config, db, storage}: Deps): FastifyInstance {
+       path.startsWith('/p/') ||
+       path.startsWith('/v1/public') ||
+       path.startsWith('/v1/auth') ||
++      // Checks its own ADMIN_TOKEN header instead of a user login.
++      path.startsWith('/v1/admin/') ||
+       path === '/v1/community/feed' ||
+       (path.startsWith('/v1/community/posts') && req.method === 'GET')
+     ) {
+@@ -114,6 +117,7 @@ export function buildApp({config, db, storage}: Deps): FastifyInstance {
+     registerProjectRoutes(app, db, config, storage);
+     registerPublicTourRoutes(app, db, config, storage);
+     registerAccountRoutes(app, db, storage);
++    registerProRequestRoutes(app, db, config);
+   }
+ 
+   // Upload/record routes require S3 storage; mount if storage is configured
+diff --git a/server/src/config.ts b/server/src/config.ts
+index 87077e6..2cdfde3 100644
+--- a/server/src/config.ts
++++ b/server/src/config.ts
+@@ -47,6 +47,10 @@ const schema = z.object({
+   FIREBASE_PROJECT_ID: z.string().min(1).optional(),
+   GOOGLE_APPLICATION_CREDENTIALS: z.string().min(1).optional(),
+ 
++  // Lets the team read Pro requests: GET /v1/admin/pro-requests with header
++  // "x-admin-token: <this value>". Unset turns the admin route off (404).
++  ADMIN_TOKEN: z.string().min(24).optional(),
++
+   // DEV ONLY: skip JWT auth on the stitch route so the capture→stitch→view loop
+   // can be tested without setting up auth. Never enable in production.
+   DEV_NO_AUTH: flag,
+diff --git a/server/src/db.ts b/server/src/db.ts
+index 43e69e5..b9bebb4 100644
+--- a/server/src/db.ts
++++ b/server/src/db.ts
+@@ -112,6 +112,8 @@ export interface PostCommentRecord {
+   created_at: Date;
+ }
+ 
++export type ProfileVisibility = 'public' | 'private';
++
+ export interface UserRecord {
+   id: string;
+   email: string;
+@@ -119,6 +121,20 @@ export interface UserRecord {
+   handle: string;
+   avatar_url?: string | null;
+   bio?: string | null;
++  profile_visibility?: ProfileVisibility;
++  created_at: Date;
++}
++
++export interface ProRequestRecord {
++  id: string;
++  user_id: string;
++  name: string;
++  email: string;
++  phone: string | null;
++  message: string | null;
++  scans_used: number | null;
++  scans_limit: number | null;
++  status: 'new' | 'contacted' | 'done';
+   created_at: Date;
+ }
+ 
+@@ -804,6 +820,7 @@ export class Db {
+       handle,
+       avatar_url: input.avatarUrl ?? existing?.avatar_url ?? null,
+       bio: input.bio ?? existing?.bio ?? null,
++      profile_visibility: existing?.profile_visibility ?? 'public',
+       created_at: existing?.created_at || new Date(),
+     };
+     this.memUserRecords.set(id, user);
+@@ -823,12 +840,32 @@ export class Db {
+         handle: `@${r.email.split('@')[0]}`,
+         avatar_url: null,
+         bio: null,
++        profile_visibility: r.profile_visibility,
+         created_at: r.created_at,
+       };
+     }
+     return this.memUserRecords.get(id) || null;
+   }
+ 
++  /** Returns false when there is no such user. */
++  async setProfileVisibility(id: string, visibility: ProfileVisibility): Promise<boolean> {
++    if (this.pool) {
++      const res = await this.pool.query(
++        `UPDATE users SET profile_visibility = $2, updated_at = now() WHERE id::text = $1`,
++        [id, visibility],
++      );
++      return (res.rowCount ?? 0) > 0;
++    }
++    const user = this.memUserRecords.get(id);
++    if (!user) return false;
++    user.profile_visibility = visibility;
++    return true;
++  }
++
++  private memAuthorIsPrivate(post: CommunityPostRecord): boolean {
++    return this.memUserRecords.get(post.user_id)?.profile_visibility === 'private';
++  }
++
+   // -------------------------------------------------------------
+   // Community Posts
+   // -------------------------------------------------------------
+@@ -903,6 +940,7 @@ export class Db {
+     return record;
+   }
+ 
++  /** The feed as `userId` sees it: posts of private profiles are only shown to their author. */
+   async getCommunityFeed(options: {
+     category?: string;
+     tag?: string;
+@@ -910,7 +948,7 @@ export class Db {
+     userId?: string;
+     limit?: number;
+     offset?: number;
+-  }): Promise<Array<CommunityPostRecord & {isLikedByMe?: boolean}>> {
++  }): Promise<Array<CommunityPostRecord & {isLikedByMe?: boolean; author_private?: boolean}>> {
+     const {category, tag, q, userId, limit = 20, offset = 0} = options;
+ 
+     if (this.pool) {
+@@ -930,11 +968,16 @@ export class Db {
+         filters.push(`(LOWER(title) LIKE $${params.length} OR LOWER(COALESCE(description,'')) LIKE $${params.length})`);
+       }
+       params.push(limit, offset);
++      filters.push(`NOT EXISTS (
++            SELECT 1 FROM users u
++            WHERE u.id::text = p.user_id AND u.profile_visibility = 'private' AND p.user_id <> $${params.length + 1}
++          )`);
+ 
+       const whereClause = filters.length > 0 ? `WHERE ${filters.join(' AND ')}` : '';
+       const query = `
+         SELECT p.*,
+-               CASE WHEN l.user_id IS NOT NULL THEN true ELSE false END as is_liked_by_me
++               CASE WHEN l.user_id IS NOT NULL THEN true ELSE false END as is_liked_by_me,
++               EXISTS (SELECT 1 FROM users u WHERE u.id::text = p.user_id AND u.profile_visibility = 'private') as author_private
+         FROM community_posts p
+         LEFT JOIN post_likes l ON l.post_id = p.id AND l.user_id = $${params.length + 1}
+         ${whereClause}
+@@ -948,7 +991,9 @@ export class Db {
+       }));
+     }
+ 
+-    let list = Array.from(this.memCommunityPosts.values());
++    let list = Array.from(this.memCommunityPosts.values()).filter(
++      p => p.user_id === userId || !this.memAuthorIsPrivate(p),
++    );
+     if (category && category !== 'all') {
+       const catLower = category.toLowerCase();
+       list = list.filter(p => p.category === catLower);
+@@ -975,10 +1020,12 @@ export class Db {
+       return {
+         ...p,
+         isLikedByMe: userId ? likesSet?.has(userId) ?? false : false,
++        author_private: this.memAuthorIsPrivate(p),
+       };
+     });
+   }
+ 
++  /** Null when there is no such post, or when its author is private and is not `userId`. */
+   async getCommunityPost(id: string, userId?: string): Promise<(CommunityPostRecord & {isLikedByMe?: boolean}) | null> {
+     if (this.pool) {
+       const res = await this.pool.query(
+@@ -986,7 +1033,11 @@ export class Db {
+                 CASE WHEN l.user_id IS NOT NULL THEN true ELSE false END as is_liked_by_me
+          FROM community_posts p
+          LEFT JOIN post_likes l ON l.post_id = p.id AND l.user_id = $2
+-         WHERE p.id = $1`,
++         WHERE p.id = $1
++           AND NOT EXISTS (
++             SELECT 1 FROM users u
++             WHERE u.id::text = p.user_id AND u.profile_visibility = 'private' AND p.user_id <> $2
++           )`,
+         [id, userId || ''],
+       );
+       if (res.rows.length === 0) return null;
+@@ -994,7 +1045,7 @@ export class Db {
+     }
+ 
+     const post = this.memCommunityPosts.get(id);
+-    if (!post) return null;
++    if (!post || (post.user_id !== userId && this.memAuthorIsPrivate(post))) return null;
+     const likes = this.memPostLikes.get(id);
+     return {
+       ...post,
+@@ -1175,6 +1226,7 @@ export class Db {
+         await client.query(`DELETE FROM community_posts WHERE user_id = $1`, [userId]);
+         await client.query(`DELETE FROM projects WHERE user_id = $1`, [userId]);
+         await client.query(`DELETE FROM panoramas WHERE user_id = $1`, [userId]);
++        await client.query(`DELETE FROM pro_requests WHERE user_id = $1`, [userId]);
+         const u = await client.query(`DELETE FROM users WHERE id::text = $1`, [userId]);
+         await client.query('COMMIT');
+         return {
+@@ -1238,6 +1290,7 @@ export class Db {
+       }
+       this.memProjects.delete(projectId);
+     }
++    this.memProRequests = this.memProRequests.filter(r => r.user_id !== userId);
+     const hadUser = this.memUserRecords.delete(userId);
+     this.memUsers.delete(userId);
+     return {deleted: hadUser, mediaRefs: [...new Set(refs)]};
+@@ -1254,6 +1307,79 @@ export class Db {
+   // -------------------------------------------------------------
+ 
+   private memScanUsage = new Map<string, Set<string>>();
++  private memProRequests: ProRequestRecord[] = [];
++
++  // -------------------------------------------------------------
++  // Pro requests (sent from the app's "Unlock Pro" form)
++  // -------------------------------------------------------------
++
++  async createProRequest(row: {
++    userId: string;
++    name: string;
++    email: string;
++    phone?: string | null;
++    message?: string | null;
++    scansUsed?: number | null;
++    scansLimit?: number | null;
++  }): Promise<ProRequestRecord> {
++    const values = [
++      row.userId,
++      row.name,
++      row.email,
++      row.phone || null,
++      row.message || null,
++      row.scansUsed ?? null,
++      row.scansLimit ?? null,
++    ];
++    if (this.pool) {
++      const res = await this.pool.query(
++        `INSERT INTO pro_requests (user_id, name, email, phone, message, scans_used, scans_limit)
++         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
++        values,
++      );
++      return res.rows[0];
++    }
++    const record: ProRequestRecord = {
++      id: randomUUID(),
++      user_id: row.userId,
++      name: row.name,
++      email: row.email,
++      phone: row.phone || null,
++      message: row.message || null,
++      scans_used: row.scansUsed ?? null,
++      scans_limit: row.scansLimit ?? null,
++      status: 'new',
++      created_at: new Date(),
++    };
++    this.memProRequests.push(record);
++    return record;
++  }
++
++  /** The user's newest Pro request made after `since`, if any (to ignore repeat taps). */
++  async recentProRequest(userId: string, since: Date): Promise<ProRequestRecord | null> {
++    if (this.pool) {
++      const res = await this.pool.query(
++        `SELECT * FROM pro_requests WHERE user_id = $1 AND created_at > $2
++         ORDER BY created_at DESC LIMIT 1`,
++        [userId, since],
++      );
++      return res.rows[0] ?? null;
++    }
++    const mine = this.memProRequests.filter(r => r.user_id === userId && r.created_at > since);
++    return mine[mine.length - 1] ?? null;
++  }
++
++  /** Newest first. */
++  async listProRequests(limit = 200): Promise<ProRequestRecord[]> {
++    if (this.pool) {
++      const res = await this.pool.query(
++        `SELECT * FROM pro_requests ORDER BY created_at DESC LIMIT $1`,
++        [limit],
++      );
++      return res.rows;
++    }
++    return [...this.memProRequests].reverse().slice(0, limit);
++  }
+ 
+   /** Number of finished scans counted against this account. */
+   async countScans(accountHash: string): Promise<number> {
+diff --git a/server/src/routes/account.ts b/server/src/routes/account.ts
+index c0ed30f..5fc8831 100644
+--- a/server/src/routes/account.ts
++++ b/server/src/routes/account.ts
+@@ -1,4 +1,5 @@
+ import type {FastifyInstance} from 'fastify';
++import {z} from 'zod';
+ import type {Db} from '../db.js';
+ import {isObjectKey, type Storage} from '../storage.js';
+ import {userObjectPrefix} from '../upload.js';
+@@ -10,6 +11,18 @@ import {userObjectPrefix} from '../upload.js';
+  * account deletion, so a user is never left half-deleted in the database.
+  */
+ export function registerAccountRoutes(app: FastifyInstance, db: Db, storage: Storage | null): void {
++  // Public or private profile. Private hides the user's posts and their share pages from others.
++  app.put('/v1/account/visibility', async (req, reply) => {
++    const parsed = z.object({visibility: z.enum(['public', 'private'])}).safeParse(req.body);
++    if (!parsed.success) {
++      return reply.code(400).send({error: "visibility must be 'public' or 'private'"});
++    }
++    if (!(await db.setProfileVisibility(req.user.sub, parsed.data.visibility))) {
++      return reply.code(401).send({error: 'unauthorized'});
++    }
++    return reply.send({ok: true, visibility: parsed.data.visibility});
++  });
++
+   app.delete('/v1/account', async (req, reply) => {
+     const userId = req.user?.sub;
+     if (!userId) {
+diff --git a/server/src/routes/community.ts b/server/src/routes/community.ts
+index 56cb84b..a76f530 100644
+--- a/server/src/routes/community.ts
++++ b/server/src/routes/community.ts
+@@ -247,6 +247,9 @@ export function registerCommunityRoutes(app: FastifyInstance, db: Db | null, con
+       }
+     }
+ 
++    if (!(await db.getCommunityPost(req.params.id, userId))) {
++      return reply.code(404).send({error: 'post not found'});
++    }
+     const result = await db.toggleLikePost(req.params.id, userId);
+     return reply.send({ok: true, ...result});
+   });
+@@ -257,6 +260,14 @@ export function registerCommunityRoutes(app: FastifyInstance, db: Db | null, con
+       return reply.code(503).send({error: 'Database not available'});
+     }
+ 
++    // Signing in is optional here; it only matters for the author of a private profile.
++    const viewerId = await req
++      .jwtVerify<{sub: string}>()
++      .then(token => token.sub)
++      .catch(() => undefined);
++    if (!(await db.getCommunityPost(req.params.id, viewerId))) {
++      return reply.code(404).send({error: 'post not found'});
++    }
+     const comments = await db.getPostComments(req.params.id);
+     return reply.send({comments, count: comments.length});
+   });
+@@ -299,6 +310,9 @@ export function registerCommunityRoutes(app: FastifyInstance, db: Db | null, con
+       return reply.code(400).send({error: 'Comment cannot be empty'});
+     }
+ 
++    if (!(await db.getCommunityPost(req.params.id, userId))) {
++      return reply.code(404).send({error: 'post not found'});
++    }
+     const comment = await db.addPostComment({
+       postId: req.params.id,
+       userId,
+diff --git a/server/src/routes/proRequests.ts b/server/src/routes/proRequests.ts
+new file mode 100644
+index 0000000..fb0cb96
+--- /dev/null
++++ b/server/src/routes/proRequests.ts
+@@ -0,0 +1,79 @@
++import {timingSafeEqual} from 'node:crypto';
++import type {FastifyInstance} from 'fastify';
++import {z} from 'zod';
++import type {Db} from '../db.js';
++import type {AppConfig} from '../config.js';
++import {scanAllowance} from '../scanQuota.js';
++
++/** A second tap within this window returns the first request instead of making another. */
++export const PRO_REQUEST_REPEAT_WINDOW_MS = 10 * 60 * 1000;
++
++const bodySchema = z.object({
++  name: z.string().trim().min(1).max(100),
++  email: z.string().trim().email().max(200),
++  phone: z.string().trim().max(40).optional(),
++  message: z.string().trim().max(1000).optional(),
++});
++
++function tokenMatches(given: unknown, expected: string): boolean {
++  if (typeof given !== 'string') {
++    return false;
++  }
++  const a = Buffer.from(given);
++  const b = Buffer.from(expected);
++  return a.length === b.length && timingSafeEqual(a, b);
++}
++
++/**
++ * "Unlock Pro" requests sent from inside the app, replacing the old email form.
++ * - POST /v1/pro-requests: a signed-in user asks for more scans.
++ * - GET /v1/admin/pro-requests: the team reads the list (needs ADMIN_TOKEN).
++ */
++export function registerProRequestRoutes(app: FastifyInstance, db: Db, config: AppConfig): void {
++  app.post('/v1/pro-requests', async (req, reply) => {
++    const userId = req.user?.sub;
++    if (!userId) {
++      return reply.code(401).send({error: 'unauthorized'});
++    }
++    const parsed = bodySchema.safeParse(req.body);
++    if (!parsed.success) {
++      return reply.code(400).send({error: 'invalid_request', details: parsed.error.issues});
++    }
++
++    // Repeat taps (or a retry after a slow network) must not file the request twice.
++    const recent = await db.recentProRequest(userId, new Date(Date.now() - PRO_REQUEST_REPEAT_WINDOW_MS));
++    if (recent) {
++      return reply.send({ok: true, id: recent.id, duplicate: true});
++    }
++
++    const user = await db.getUser(userId);
++    const scans = user
++      ? await scanAllowance(db, user.email, config.FREE_SCAN_LIMIT).catch(() => null)
++      : null;
++
++    const {name, email, phone, message} = parsed.data;
++    const created = await db.createProRequest({
++      userId,
++      name,
++      email,
++      phone: phone || null,
++      message: message || null,
++      scansUsed: scans?.used ?? null,
++      scansLimit: scans?.limit ?? null,
++    });
++    // No personal details in the log line: the request id is enough to find it.
++    req.log.info({proRequestId: created.id}, 'pro request received');
++    return reply.code(201).send({ok: true, id: created.id});
++  });
++
++  app.get('/v1/admin/pro-requests', async (req, reply) => {
++    if (!config.ADMIN_TOKEN) {
++      return reply.code(404).send({error: 'not_found'});
++    }
++    if (!tokenMatches(req.headers['x-admin-token'], config.ADMIN_TOKEN)) {
++      return reply.code(401).send({error: 'unauthorized'});
++    }
++    const requests = await db.listProRequests();
++    return reply.send({ok: true, requests});
++  });
++}
+diff --git a/server/src/schema.sql b/server/src/schema.sql
+index 23c250e..7c87267 100644
+--- a/server/src/schema.sql
++++ b/server/src/schema.sql
+@@ -9,6 +9,9 @@ CREATE TABLE IF NOT EXISTS users (
+   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+ );
+ CREATE INDEX IF NOT EXISTS users_email_idx ON users (email);
++-- 'private' hides the user's community posts from everyone but themselves.
++ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_visibility TEXT NOT NULL DEFAULT 'public'
++  CHECK (profile_visibility IN ('public', 'private'));
+ 
+ -- Projects (Virtual Tour container)
+ CREATE TABLE IF NOT EXISTS projects (
+@@ -136,6 +139,23 @@ CREATE TABLE IF NOT EXISTS post_comments (
+ );
+ CREATE INDEX IF NOT EXISTS post_comments_post_idx ON post_comments (post_id, created_at ASC);
+ 
++-- Pro requests: a signed-in user asks for more scans from inside the app. The team
++-- reads them with GET /v1/admin/pro-requests. Deleted with the user's account.
++CREATE TABLE IF NOT EXISTS pro_requests (
++  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
++  user_id       TEXT NOT NULL,
++  name          TEXT NOT NULL,
++  email         TEXT NOT NULL,
++  phone         TEXT,
++  message       TEXT,
++  scans_used    INTEGER,
++  scans_limit   INTEGER,
++  status        TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'done')),
++  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
++);
++CREATE INDEX IF NOT EXISTS pro_requests_created_idx ON pro_requests (created_at DESC);
++CREATE INDEX IF NOT EXISTS pro_requests_user_idx ON pro_requests (user_id, created_at DESC);
++
+ -- Free-scan usage: one row per finished stitch. Keyed by a SHA-256 hash of the
+ -- lower-cased email (not the user id), so deleting and re-creating an account
+ -- does not reset the free scans. No other personal data is kept here.
+diff --git a/server/src/services/firebaseAdmin.ts b/server/src/services/firebaseAdmin.ts
+index 31e0282..b26673c 100644
+--- a/server/src/services/firebaseAdmin.ts
++++ b/server/src/services/firebaseAdmin.ts
+@@ -10,6 +10,32 @@ export interface VerifiedFirebaseUser {
+   picture?: string;
+ }
+ 
++/**
++ * The user in a decoded Firebase token. Accounts are matched by email, so the address must be
++ * verified: with email/password sign-in anyone can register someone else's address, and without
++ * this check they would be signed in to that person's account.
++ */
++export function userFromToken(decoded: {
++  uid: string;
++  email?: string;
++  email_verified?: boolean;
++  name?: unknown;
++  picture?: unknown;
++}): VerifiedFirebaseUser {
++  if (!decoded.email) {
++    throw new Error('Firebase token does not include an email address');
++  }
++  if (decoded.email_verified !== true) {
++    throw new Error('The email address of this Firebase account is not verified');
++  }
++  return {
++    uid: decoded.uid,
++    email: decoded.email,
++    name: typeof decoded.name === 'string' ? decoded.name : undefined,
++    picture: typeof decoded.picture === 'string' ? decoded.picture : undefined,
++  };
++}
++
+ export type FirebaseTokenVerifier = (idToken: string) => Promise<VerifiedFirebaseUser>;
+ 
+ function loadServiceAccount(rawOrPath: string): ServiceAccount {
+@@ -65,15 +91,6 @@ export function createFirebaseTokenVerifier(config: AppConfig): FirebaseTokenVer
+ 
+   const auth = getAuth(resolved.app);
+   return async (idToken: string): Promise<VerifiedFirebaseUser> => {
+-    const decoded = await auth.verifyIdToken(idToken, resolved.hasCredentials);
+-    if (!decoded.email) {
+-      throw new Error('Firebase token does not include an email address');
+-    }
+-    return {
+-      uid: decoded.uid,
+-      email: decoded.email,
+-      name: typeof decoded.name === 'string' ? decoded.name : undefined,
+-      picture: typeof decoded.picture === 'string' ? decoded.picture : undefined,
+-    };
++    return userFromToken(await auth.verifyIdToken(idToken, resolved.hasCredentials));
+   };
+ }
