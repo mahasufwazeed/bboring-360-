@@ -1,11 +1,11 @@
 /** Local virtual-tour schema. Images remain owned by the existing scan Library. */
-export type PropertyType = 'Villa' | 'Hotel' | 'Resort' | 'Apartment' | 'Building' | 'Other';
+export type PropertyType = 'Villa' | 'Hotel' | 'Resort' | 'Apartment' | 'Building' | 'Office' | 'Other';
 export type ViewAngle = { yawDeg: number; pitchDeg: number; hfov?: number };
 export type Hotspot = ViewAngle & { id: string; kind: 'room' | 'stairs' | 'info'; label: string; targetRoomId?: string; text?: string };
 export type Room = { id: string; name: string; floorId: string; scanId?: string; captureDraftId?: string; captureJobId?: string; opening: ViewAngle; hotspots: Hotspot[]; x: number; y: number };
 export type Floor = { id: string; name: string; planUri?: string };
 export type Tour = { id: string; name: string; propertyType: PropertyType; createdAt: number; updatedAt: number; floors: Floor[]; rooms: Room[]; startRoomId?: string };
-export const PROPERTY_TYPES: PropertyType[] = ['Villa', 'Hotel', 'Resort', 'Apartment', 'Building', 'Other'];
+export const PROPERTY_TYPES: PropertyType[] = ['Villa', 'Hotel', 'Resort', 'Apartment', 'Building', 'Office', 'Other'];
 export const newId = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
 export const wrapYaw = (n: number) => ((n + 180) % 360 + 360) % 360 - 180;
 export const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));

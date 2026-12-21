@@ -90,11 +90,11 @@ export function buildViewerHtml(
     /* Hotspots: a small white ring where a door/stair/info point is; the name only shows when the
        point is near the middle of the view (or on hover), so labels don't cover the room. */
     .tour-hotspot { position: absolute; left: 0; top: 0; width: 44px; height: 44px; margin: -22px 0 0 -22px; padding: 0; border: 0; background: transparent; pointer-events: auto; cursor: pointer; -webkit-tap-highlight-color: transparent; will-change: transform; }
-    .tour-hotspot .ring { position: absolute; inset: 7px; border-radius: 50%; border: 3px solid #fff; background: rgba(255,255,255,.2); box-shadow: 0 1px 6px rgba(0,0,0,.45), inset 0 0 3px rgba(0,0,0,.25); display: flex; align-items: center; justify-content: center; color: #fff; font: 700 13px/1 system-ui,sans-serif; text-shadow: 0 1px 2px rgba(0,0,0,.6); transition: transform .15s ease, background .15s ease; }
-    .tour-room .ring::after { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #fff; box-shadow: 0 0 2px rgba(0,0,0,.4); }
+    .tour-hotspot .ring { position:absolute; inset:1px; border-radius:50%; border:2px solid #a6ea3f; background:rgba(7,48,33,.93); box-shadow:0 2px 10px #0006; display:flex; align-items:center; justify-content:center; color:#baff58; font:700 22px/1 system-ui,sans-serif; transition:transform .15s ease; }
+    .tour-room .ring::after { content:'↑'; font-size:24px; }
     .tour-info .ring { font-family: Georgia, serif; font-style: italic; font-size: 15px; }
-    .tour-hotspot:hover .ring, .tour-hotspot:active .ring { transform: scale(1.12); background: rgba(255,255,255,.35); }
-    .tour-hotspot .tip { position: absolute; left: 50%; bottom: calc(100% - 2px); transform: translateX(-50%); background: rgba(16,16,16,.78); color: #fff; font: 600 12px/1.2 system-ui,sans-serif; padding: 5px 8px; border-radius: 6px; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .2s ease; pointer-events: none; }
+    .tour-hotspot:hover .ring, .tour-hotspot:active .ring { transform: scale(1.12); background: #185339; }
+    .tour-hotspot .tip { position: absolute; left: 50%; top: calc(100% + 3px); transform: translateX(-50%); background: rgba(5,40,27,.94); color: #fff; font: 600 12px/1.2 system-ui,sans-serif; padding: 6px 10px; border-radius: 14px; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .2s ease; pointer-events: none; }
     .tour-hotspot:hover .tip, .tour-hotspot.near .tip { opacity: 1; }
     /* Walk arrow lying on the floor in front of the viewer, pointing toward its door. */
     .tour-arrow { position: absolute; left: 0; top: 0; width: 64px; height: 40px; margin: -20px 0 0 -32px; padding: 0; border: 0; background: transparent; pointer-events: auto; cursor: pointer; -webkit-tap-highlight-color: transparent; will-change: transform; opacity: .92; }
