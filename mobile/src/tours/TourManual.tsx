@@ -113,18 +113,6 @@ function useReduceMotion() {
   return reduce;
 }
 
-/** A 0 → 1 value that repeats forever (paused when motion is reduced). */
-function useLoop(duration: number, reduce: boolean) {
-  const [v] = useState(() => new Animated.Value(0));
-  useEffect(() => {
-    if (reduce) { v.setValue(0); return; }
-    const a = Animated.loop(Animated.timing(v, { toValue: 1, duration, easing: Easing.linear, useNativeDriver: NATIVE }));
-    a.start();
-    return () => a.stop();
-  }, [v, duration, reduce]);
-  return v;
-}
-
 /** Values that rise 0 → 1 one after another when the component mounts. */
 function useStagger(count: number, reduce: boolean, gap = 70) {
   const values = useMemo(() => Array.from({ length: count }, () => new Animated.Value(reduce ? 1 : 0)), [count, reduce]);
@@ -142,36 +130,63 @@ const rise = (v: Animated.Value, from = 16) => ({
   transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [from, 0] }) }],
 });
 
-/** The page picture: the topic icon floating in a glowing core, with two orbits like the logo. */
-function Hero({ icon, reduce, appear }: { icon: Topic['icon']; reduce: boolean; appear: Animated.Value }) {
-  const spin = useLoop(12000, reduce);
-  const pulse = useLoop(2400, reduce);
-  const bob = useLoop(3400, reduce);
-  const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
-  const rotateBack = spin.interpolate({ inputRange: [0, 1], outputRange: ['200deg', '-160deg'] });
-  const haloScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.55] });
-  const haloOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.42, 0] });
-  const float = bob.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0, -7, 0] });
-  const pop = appear.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] });
-  return <Animated.View style={[s.hero, { opacity: appear, transform: [{ scale: pop }] }]} importantForAccessibility="no-hide-descendants">
-    <View style={s.heroGlow} />
-    <Animated.View style={[s.ring, s.ringOuter, { transform: [{ rotate }] }]}>
-      <View style={[s.dot, { top: -6, left: 69 }]} />
-    </Animated.View>
-    <Animated.View style={[s.ring, s.ringInner, { transform: [{ rotate: rotateBack }] }]}>
-      <View style={[s.dot, s.dotSmall, { bottom: -4, left: 50 }]} />
-    </Animated.View>
-    <Animated.View style={[s.halo, { opacity: haloOpacity, transform: [{ scale: haloScale }] }]} />
-    <Animated.View style={[s.core, { transform: [{ translateY: float }] }]}>
-      <Ionicons name={icon} size={34} color={c.accentInk} />
-    </Animated.View>
+/** How long each step is shown before the demo moves to the next one. */
+const STEP_MS = 3400;
+const ROW = 40, ROW_GAP = 8, TOP = 46, FINGER = 26;
+
+/**
+ * A small phone screen that acts out the page: a finger moves to each
+ * button named in the path, taps it (ripple) and the button lights up,
+ * in time with the step that is highlighted below.
+ */
+function Demo({ topic, phase, reduce, appear }: { topic: Topic; phase: number; reduce: boolean; appear: Animated.Value }) {
+  const active = Math.min(phase, topic.path.length - 1);
+  const [pos] = useState(() => new Animated.Value(active));
+  const [tap] = useState(() => new Animated.Value(reduce ? 1 : 0));
+  useEffect(() => {
+    if (reduce) { pos.setValue(active); tap.setValue(1); return; }
+    tap.setValue(0);
+    const a = Animated.sequence([
+      Animated.spring(pos, { toValue: active, friction: 7, tension: 55, useNativeDriver: NATIVE }),
+      Animated.timing(tap, { toValue: 1, duration: 700, easing: Easing.out(Easing.quad), useNativeDriver: NATIVE }),
+    ]);
+    a.start();
+    return () => a.stop();
+  }, [active, phase, reduce, pos, tap]);
+  const y0 = TOP + ROW / 2 - FINGER / 2;
+  const y = pos.interpolate({ inputRange: [0, 1], outputRange: [y0, y0 + ROW + ROW_GAP], extrapolate: 'extend' });
+  const press = tap.interpolate({ inputRange: [0, 0.15, 0.4, 1], outputRange: [1, 0.78, 1, 1] });
+  const ripple = tap.interpolate({ inputRange: [0, 1], outputRange: [0.4, 2.4] });
+  const rippleOpacity = tap.interpolate({ inputRange: [0, 0.1, 1], outputRange: [0, 0.65, 0] });
+  const lit = tap.interpolate({ inputRange: [0, 0.2, 1], outputRange: [0, 1, 1] });
+  const pop = appear.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1] });
+  const height = TOP + topic.path.length * (ROW + ROW_GAP) + 6;
+  return <Animated.View style={[s.demoWrap, { opacity: appear, transform: [{ scale: pop }] }]} importantForAccessibility="no-hide-descendants">
+    <View style={[s.screen, { height }]}>
+      <View style={s.screenBar}>
+        <View style={s.screenIcon}><Ionicons name={topic.icon} size={15} color={c.accentInk} /></View>
+        <Text style={s.screenTitle} numberOfLines={1}>{topic.title}</Text>
+        <View style={s.screenDots}><View style={s.screenDot} /><View style={s.screenDot} /></View>
+      </View>
+      {topic.path.map((part, i) => <View key={part} style={[s.demoRow, i === 0 && { marginTop: TOP - 38 }]}>
+        {i === active && <Animated.View style={[StyleSheet.absoluteFill, s.demoRowLit, { opacity: lit }]} />}
+        <Text style={[s.demoText, i < active && { color: c.textSecondary }]} numberOfLines={1}>{part}</Text>
+        {i < active
+          ? <Ionicons name="checkmark-circle" size={18} color={c.accent} />
+          : <Ionicons name="chevron-forward" size={15} color={c.textSecondary} />}
+      </View>)}
+      <Animated.View style={[s.finger, { transform: [{ translateY: y }] }]}>
+        <Animated.View style={[s.ripple, { opacity: rippleOpacity, transform: [{ scale: ripple }] }]} />
+        <Animated.View style={[s.fingerDot, { transform: [{ scale: press }] }]} />
+      </Animated.View>
+    </View>
   </Animated.View>;
 }
 
 /** One manual page. It is keyed by page, so each visit replays the entrance. */
 function Page({ topic, page, dir, reduce }: { topic: Topic; page: number; dir: number; reduce: boolean }) {
-  // hero, label, title, path, 3 steps, tip
-  const parts = useStagger(4 + topic.steps.length + 1, reduce);
+  // demo, label, title, steps…, tip
+  const parts = useStagger(3 + topic.steps.length + 1, reduce);
   const [slide] = useState(() => new Animated.Value(reduce || !dir ? 0 : dir * 48));
   const [fill] = useState(() => new Animated.Value(reduce ? 1 : 0));
   useEffect(() => {
@@ -180,9 +195,29 @@ function Page({ topic, page, dir, reduce }: { topic: Topic; page: number; dir: n
     Animated.timing(fill, { toValue: 1, duration: 520, delay: 120, easing: Easing.out(Easing.cubic), useNativeDriver: false }).start();
   }, [slide, fill, reduce]);
   const width = fill.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] });
-  const steps = 4;
+
+  // The step being acted out. It moves on by itself; tapping a step replays it.
+  const [phase, setPhase] = useState(0);
+  const [tick, setTick] = useState(0);
+  const count = topic.steps.length;
+  useEffect(() => {
+    if (reduce) return;
+    const t = setInterval(() => setPhase(p => (p + 1) % count), STEP_MS);
+    return () => clearInterval(t);
+  }, [reduce, tick, count]);
+  const [timer] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (reduce) return;
+    timer.setValue(0);
+    const a = Animated.timing(timer, { toValue: 1, duration: STEP_MS, easing: Easing.linear, useNativeDriver: false });
+    a.start();
+    return () => a.stop();
+  }, [phase, tick, reduce, timer]);
+  const timerWidth = timer.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] });
+  const select = (i: number) => { setPhase(i); setTick(t => t + 1); };
+
   return <Animated.View style={{ gap: 13, transform: [{ translateX: slide }] }}>
-    <Hero icon={topic.icon} reduce={reduce} appear={parts[0]!} />
+    <Demo topic={topic} phase={phase} reduce={reduce} appear={parts[0]!} />
     <Animated.View style={[{ gap: 10 }, rise(parts[1]!)]}>
       <Text style={s.link}>User manual   /   {page + 1} of {topics.length}</Text>
       <View style={{ flexDirection: 'row', gap: 4 }} accessibilityLabel={`Page ${page + 1} of ${topics.length}`}>
@@ -192,19 +227,19 @@ function Page({ topic, page, dir, reduce }: { topic: Topic; page: number; dir: n
       </View>
     </Animated.View>
     <Animated.Text accessibilityRole="header" style={[s.title, rise(parts[2]!)]}>{topic.title}</Animated.Text>
-    <Animated.View style={[s.row, s.panel, s.path, rise(parts[3]!)]}>
-      <Ionicons name={topic.icon} size={22} color={c.accent} />
-      {topic.path.map((part, i) => <React.Fragment key={part}>
-        {i > 0 && <Ionicons name="arrow-forward" size={15} color={c.textSecondary} />}
-        <Text style={s.link}>{part}</Text>
-      </React.Fragment>)}
-    </Animated.View>
     {topic.steps.map((step, i) => {
-      const v = parts[steps + i]!;
+      const v = parts[3 + i]!;
+      const on = i === phase;
       const pop = v.interpolate({ inputRange: [0, 0.6, 1], outputRange: [0.3, 1.15, 1] });
-      return <Animated.View key={step} style={[s.row, s.step, rise(v, 20)]}>
-        <Animated.View style={[s.numWrap, { transform: [{ scale: pop }] }]}><Text style={s.num}>{i + 1}</Text></Animated.View>
-        <Text style={[s.copy, { flex: 1 }]}>{step}</Text>
+      return <Animated.View key={step} style={rise(v, 20)}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Step ${i + 1}: ${step}`} accessibilityState={{ selected: on }}
+          onPress={() => select(i)} style={({ pressed }) => [s.row, s.step, on && s.stepOn, !on && !reduce && s.stepIdle, pressed && s.pressed]}>
+          <Animated.View style={[s.numWrap, !on && s.numIdle, { transform: [{ scale: pop }] }]}>
+            <Text style={[s.num, !on && { color: c.accent }]}>{i + 1}</Text>
+          </Animated.View>
+          <Text style={[s.copy, { flex: 1 }]}>{step}</Text>
+          {on && !reduce && <Animated.View style={[s.stepTimer, { width: timerWidth }]} />}
+        </Pressable>
       </Animated.View>;
     })}
     <Animated.View style={[s.panel, s.tip, rise(parts[parts.length - 1]!, 22)]}>
@@ -289,8 +324,7 @@ const s=StyleSheet.create({
   copy:{fontSize:16,lineHeight:24,color:c.textPrimary},
   link:{fontSize:15,fontWeight:'700',color:c.accent,flexShrink:1},
   panel:{padding:14,borderRadius:16,backgroundColor:c.panel,gap:7},
-  path:{flexWrap:'wrap',borderWidth:1,borderColor:'rgba(166, 234, 63, 0.28)'},
-  step:{alignItems:'flex-start',paddingVertical:9,paddingHorizontal:11,borderRadius:16,backgroundColor:'rgba(255, 255, 255, 0.04)'},
+  step:{alignItems:'flex-start',paddingVertical:9,paddingHorizontal:11,borderRadius:16,overflow:'hidden',borderWidth:1.5,borderColor:'transparent',backgroundColor:'rgba(255, 255, 255, 0.04)'},
   tip:{borderLeftWidth:3,borderLeftColor:c.accent},
   control:{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:6,minHeight:46,flexShrink:1},
   next:{borderRadius:14,paddingHorizontal:26,backgroundColor:c.accent,shadowColor:c.accent,shadowOpacity:0.35,shadowRadius:12,shadowOffset:{width:0,height:4},elevation:4},
@@ -299,13 +333,21 @@ const s=StyleSheet.create({
   segFill:{position:'absolute',left:0,top:0,bottom:0,width:'100%',borderRadius:3,backgroundColor:c.accent},
   numWrap:{width:28,height:28,borderRadius:14,alignItems:'center',justifyContent:'center',backgroundColor:c.accent},
   num:{fontWeight:'800',fontSize:14,color:c.accentInk},
-  hero:{height:140,alignItems:'center',justifyContent:'center',marginVertical:-4},
-  heroGlow:{position:'absolute',width:170,height:170,borderRadius:85,backgroundColor:'rgba(166, 234, 63, 0.07)'},
-  ring:{position:'absolute',borderWidth:1.5,borderColor:'rgba(166, 234, 63, 0.35)'},
-  ringOuter:{width:150,height:150,borderRadius:75},
-  ringInner:{width:108,height:108,borderRadius:54,borderColor:'rgba(166, 234, 63, 0.22)',borderStyle:'dashed'},
-  dot:{position:'absolute',width:11,height:11,borderRadius:6,backgroundColor:c.accent,shadowColor:c.accent,shadowOpacity:0.8,shadowRadius:6,shadowOffset:{width:0,height:0}},
-  dotSmall:{width:8,height:8,borderRadius:4,backgroundColor:c.textPrimary},
-  halo:{position:'absolute',width:74,height:74,borderRadius:37,backgroundColor:c.accent},
-  core:{width:74,height:74,borderRadius:37,alignItems:'center',justifyContent:'center',backgroundColor:c.accent,shadowColor:c.accent,shadowOpacity:0.5,shadowRadius:16,shadowOffset:{width:0,height:0},elevation:8},
+  numIdle:{backgroundColor:c.accentTint},
+  stepOn:{borderColor:c.accent,backgroundColor:c.accentTint},
+  stepIdle:{opacity:0.62},
+  stepTimer:{position:'absolute',left:0,bottom:0,height:3,backgroundColor:c.accent},
+  demoWrap:{alignItems:'center',paddingVertical:4},
+  screen:{width:'100%',maxWidth:300,borderRadius:22,padding:10,backgroundColor:c.panel,borderWidth:1,borderColor:'rgba(166, 234, 63, 0.25)',shadowColor:'#000',shadowOpacity:0.3,shadowRadius:14,shadowOffset:{width:0,height:6},elevation:6},
+  screenBar:{flexDirection:'row',alignItems:'center',gap:8,height:28},
+  screenIcon:{width:24,height:24,borderRadius:12,alignItems:'center',justifyContent:'center',backgroundColor:c.accent},
+  screenTitle:{flex:1,fontSize:13,fontWeight:'700',color:c.textPrimary},
+  screenDots:{flexDirection:'row',gap:4},
+  screenDot:{width:5,height:5,borderRadius:3,backgroundColor:c.textSecondary},
+  demoRow:{height:40,marginTop:8,borderRadius:12,paddingHorizontal:12,flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,overflow:'hidden',backgroundColor:'rgba(255, 255, 255, 0.06)'},
+  demoRowLit:{backgroundColor:'rgba(166, 234, 63, 0.3)',borderWidth:1.5,borderColor:c.accent,borderRadius:12},
+  demoText:{flexShrink:1,fontSize:14,fontWeight:'700',color:c.textPrimary},
+  finger:{position:'absolute',top:0,right:46,width:26,height:26,alignItems:'center',justifyContent:'center'},
+  fingerDot:{width:26,height:26,borderRadius:13,backgroundColor:'rgba(255, 255, 255, 0.92)',borderWidth:2,borderColor:c.accent,shadowColor:'#000',shadowOpacity:0.35,shadowRadius:6,shadowOffset:{width:0,height:2},elevation:5},
+  ripple:{position:'absolute',width:26,height:26,borderRadius:13,backgroundColor:c.accent},
 });
