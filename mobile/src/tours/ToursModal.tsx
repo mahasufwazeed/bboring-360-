@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme';
@@ -11,6 +11,7 @@ import type { SavedPanoramaItem } from '../types';
 import { newDraftId } from '../services/captureDrafts';
 import { addFloor, addRoom, angle, createTour, eligibleScan, graphEdges, newId, PROPERTY_TYPES, reachableRooms, removeFloor, removeRooms, reorder, updateRoom, type Hotspot, type PropertyType, type Room, type Tour, type ViewAngle } from './model';
 import { deleteTour, loadTours, saveTour } from './storage';
+import { TourManual } from './TourManual';
 import { FloorPlan } from './FloorPlan';
 import { TourViewer } from './TourViewer';
 import { exportTour } from './exportTour';
@@ -33,6 +34,8 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
   visible:boolean; scans:SavedPanoramaItem[]; captureDisabled:boolean; onClose:()=>void; onCapture:(draftId:string)=>void;
 }) {
   const insets=useSafeAreaInsets();
+  const [manual,setManual]=useState<number|null>(null);
+  const openManual=(topic:number)=>{Keyboard.dismiss();setManual(topic);};
   const [tours,setTours]=useState<Tour[]>([]);
   const [selected,setSelected]=useState<string|null>(null);
   const [floorId,setFloorId]=useState('');
@@ -140,7 +143,10 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
   if(!visible)return null;
   return <Modal visible={visible} animationType="slide" onRequestClose={back} presentationStyle="fullScreen" statusBarTranslucent>
     <View style={[s.root,{paddingTop:insets.top+6,paddingBottom:Math.max(10,insets.bottom)}]}>
-      <View style={s.header}><Pressable accessibilityLabel="Back" onPress={back} hitSlop={12}><Ionicons name="arrow-back" size={24} color={colors.textPrimary}/></Pressable><Text numberOfLines={1} style={s.title}>{title}</Text>{busy?<ActivityIndicator color={colors.accent}/>:null}</View>
+      <View style={s.header}><Pressable accessibilityLabel="Back" onPress={back} hitSlop={12}><Ionicons name="arrow-back" size={24} color={colors.textPrimary}/></Pressable><Text numberOfLines={1} style={s.title}>{title}</Text>{busy?<ActivityIndicator color={colors.accent}/>:null}
+        <Btn label="Help" onPress={()=>openManual(page==='preview'?8:page==='hotspots'?5:!tour?0:!room?2:!scan?3:5)}/>
+      </View>
+      {manual!==null?<TourManual initial={manual} close={()=>setManual(null)}/>:null}
       {loadError?<View style={s.content}><Text style={s.error}>{loadError}</Text><Btn label="Close" onPress={onClose}/></View>:loading?<ActivityIndicator style={{margin:20}} color={colors.accent}/>:null}
       {!loadError&&!loading&&page!=='edit'&&tour&&room?<>
         <Text style={[s.meta,{paddingHorizontal:16,paddingBottom:8}]}>{getFloorName(room.floorId)} · {room.name}</Text>
@@ -165,6 +171,11 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
       </>:!loadError&&!loading?<ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
         {!tour?<>
           <Text style={s.heading}>Your properties</Text><Text style={s.meta}>Create connected room-by-room 360° experiences.</Text>
+          <Pressable accessibilityRole="button" onPress={()=>openManual(0)} style={s.listItem}>
+            <Ionicons name="book-outline" color={colors.accent} size={23}/>
+            <Text style={[s.itemTitle,{flex:1}]}>Virtual tour user manual</Text>
+            <Ionicons name="chevron-forward" color={colors.textSecondary} size={19}/>
+          </Pressable>
           <Btn primary label="+ Create property" onPress={()=>setNewProperty(true)}/>
           {newProperty?<View style={s.panel}><Field label="Property name" value={name} onChange={setName} placeholder="Sky Garden Villa"/><Text style={s.meta}>Property type</Text><View style={s.row}>{PROPERTY_TYPES.map(k=><Btn key={k} label={k} primary={kind===k} onPress={()=>setKind(k)}/>)}</View><Btn primary label="Create tour" disabled={!name.trim()||busy} onPress={()=>void create()}/></View>:null}
           {tours.map(t=><Pressable key={t.id} style={s.listItem} onPress={()=>open(t)}>
