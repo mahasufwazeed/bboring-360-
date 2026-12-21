@@ -84,8 +84,22 @@ export function buildViewerHtml(
       user-select: none;
       display: block;
     }
-    #tourHotspots { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
-    .tour-hotspot { position: absolute; transform: translate(-50%, -50%); pointer-events: auto; border: 1px solid rgba(255,255,255,.75); border-radius: 22px; background: ${colors.accent}; color: ${colors.accentInk}; padding: 8px 12px; font: 700 13px system-ui,sans-serif; box-shadow: 0 2px 8px #0009; white-space: nowrap; max-width: 180px; overflow:hidden; text-overflow:ellipsis; cursor:pointer; }
+    #tourHotspots { position: fixed; inset: 0; pointer-events: none; overflow: hidden; transition: opacity .25s ease; }
+    #tourHotspots.busy { opacity: 0; }
+    #tourHotspots.busy * { pointer-events: none !important; }
+    /* Hotspots: a small white ring where a door/stair/info point is; the name only shows when the
+       point is near the middle of the view (or on hover), so labels don't cover the room. */
+    .tour-hotspot { position: absolute; left: 0; top: 0; width: 44px; height: 44px; margin: -22px 0 0 -22px; padding: 0; border: 0; background: transparent; pointer-events: auto; cursor: pointer; -webkit-tap-highlight-color: transparent; will-change: transform; }
+    .tour-hotspot .ring { position: absolute; inset: 7px; border-radius: 50%; border: 3px solid #fff; background: rgba(255,255,255,.2); box-shadow: 0 1px 6px rgba(0,0,0,.45), inset 0 0 3px rgba(0,0,0,.25); display: flex; align-items: center; justify-content: center; color: #fff; font: 700 13px/1 system-ui,sans-serif; text-shadow: 0 1px 2px rgba(0,0,0,.6); transition: transform .15s ease, background .15s ease; }
+    .tour-room .ring::after { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #fff; box-shadow: 0 0 2px rgba(0,0,0,.4); }
+    .tour-info .ring { font-family: Georgia, serif; font-style: italic; font-size: 15px; }
+    .tour-hotspot:hover .ring, .tour-hotspot:active .ring { transform: scale(1.12); background: rgba(255,255,255,.35); }
+    .tour-hotspot .tip { position: absolute; left: 50%; bottom: calc(100% - 2px); transform: translateX(-50%); background: rgba(16,16,16,.78); color: #fff; font: 600 12px/1.2 system-ui,sans-serif; padding: 5px 8px; border-radius: 6px; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .2s ease; pointer-events: none; }
+    .tour-hotspot:hover .tip, .tour-hotspot.near .tip { opacity: 1; }
+    /* Walk arrow lying on the floor in front of the viewer, pointing toward its door. */
+    .tour-arrow { position: absolute; left: 0; top: 0; width: 64px; height: 40px; margin: -20px 0 0 -32px; padding: 0; border: 0; background: transparent; pointer-events: auto; cursor: pointer; -webkit-tap-highlight-color: transparent; will-change: transform; opacity: .92; }
+    .tour-arrow:hover, .tour-arrow:active { opacity: 1; }
+    .tour-arrow svg { width: 100%; height: 100%; overflow: visible; display: block; }
     #fallback {
       position: fixed;
       inset: 0;
@@ -157,6 +171,7 @@ export function buildViewerHtml(
         'uniform float uStereo;',
         'uniform float uHaovRad;',
         'uniform float uVaovRad;',
+        'uniform float uAlpha;',
         '',
         'const float PI = 3.14159265358979323846;',
         '',
@@ -189,17 +204,17 @@ export function buildViewerHtml(
         '  float v = 0.5 - (lat / uVaovRad);',
         '',
         '  if (uHaovRad < 6.20 && (u < 0.0 || u > 1.0)) {',
-        '    gl_FragColor = vec4(0.023, 0.027, 0.035, 1.0);',
+        '    gl_FragColor = vec4(0.023, 0.027, 0.035, uAlpha);',
         '    return;',
         '  }',
         '  if (uVaovRad < 3.12 && (v < 0.0 || v > 1.0)) {',
-        '    gl_FragColor = vec4(0.023, 0.027, 0.035, 1.0);',
+        '    gl_FragColor = vec4(0.023, 0.027, 0.035, uAlpha);',
         '    return;',
         '  }',
         '',
         '  u = fract(u);',
         '  v = clamp(v, 0.001, 0.999);',
-        '  gl_FragColor = texture2D(uTex, vec2(u, v));',
+        '  gl_FragColor = vec4(texture2D(uTex, vec2(u, v)).rgb, uAlpha);',
         '}'
       ].join('\\n');
 
@@ -245,13 +260,18 @@ export function buildViewerHtml(
       var uStereoLoc = gl.getUniformLocation(program, 'uStereo');
       var uHaovLoc = gl.getUniformLocation(program, 'uHaovRad');
       var uVaovLoc = gl.getUniformLocation(program, 'uVaovRad');
+      var uAlphaLoc = gl.getUniformLocation(program, 'uAlpha');
 
-      var tex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, CFG.haov >= 355 ? gl.REPEAT : gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      function createPanoTexture() {
+        var t = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, CFG.haov >= 355 ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        return t;
+      }
+      var tex = createPanoTexture();
 
       var DEG2RAD = Math.PI / 180;
       var state = {
@@ -268,30 +288,81 @@ export function buildViewerHtml(
 
       var anim = null;
       ${TOUR_PROJECTION_JS}
-      var tourLayer = document.getElementById('tourHotspots'), tourButtons = [], placing = false;
+      var tourLayer = document.getElementById('tourHotspots'), tourButtons = [], placing = false, showLabels = false;
+      // Room-to-room transition state: the door last tapped (to walk toward it), hotspots that
+      // arrive while a transition runs, and the outgoing room's texture while it fades out.
+      var lastTap = null, transitioning = false, pendingHotspots = null, fade = null, goSeq = 0;
+      var ARROW_SVG = '<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M8 32 L32 9 L56 32" fill="none" stroke="rgba(0,0,0,.35)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 32 L32 9 L56 32" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
       window.__tourSetHotspots = function(hotspots) {
         if (!CFG.tour) return;
+        if (transitioning) { pendingHotspots = hotspots || []; return; }
         tourLayer.replaceChildren(); tourButtons = [];
         (hotspots || []).forEach(function(h) {
+          var go = function(e) {
+            e.stopPropagation();
+            if (h.kind !== 'info') {
+              lastTap = { yawDeg: h.yawDeg, pitchDeg: h.pitchDeg, t: performance.now() };
+              // Viewing (not editing): start stepping toward the door now, while the app loads the
+              // next room.
+              if (!showLabels && !placing && !transitioning) startApproach(h.yawDeg, h.pitchDeg);
+            }
+            post({type:'tourHotspot',id:h.id});
+          };
+          var kind = h.kind === 'info' ? 'info' : h.kind === 'stairs' ? 'stairs' : 'room';
           var button = document.createElement('button');
-          button.className = 'tour-hotspot'; button.type = 'button'; button.style.visibility='hidden';
-          button.textContent = (h.kind === 'info' ? 'i · ' : h.kind === 'stairs' ? '↕ ' : '→ ') + h.label;
+          button.className = 'tour-hotspot tour-' + kind; button.type = 'button'; button.style.display = 'none';
           button.setAttribute('aria-label', h.label);
-          button.addEventListener('click', function(e) { e.stopPropagation(); post({type:'tourHotspot',id:h.id}); });
-          tourLayer.appendChild(button); tourButtons.push({h:h,button:button});
+          var ring = document.createElement('span'); ring.className = 'ring';
+          ring.textContent = kind === 'info' ? 'i' : kind === 'stairs' ? '↕' : '';
+          var tip = document.createElement('span'); tip.className = 'tip'; tip.textContent = h.label;
+          button.appendChild(ring); button.appendChild(tip);
+          button.addEventListener('click', go);
+          tourLayer.appendChild(button);
+          // A floor arrow for doors and stairs at about eye level; a point already on the floor
+          // needs none.
+          var arrow = null;
+          if (kind !== 'info' && h.pitchDeg > -30) {
+            arrow = document.createElement('button');
+            arrow.className = 'tour-arrow'; arrow.type = 'button'; arrow.style.display = 'none';
+            arrow.setAttribute('aria-label', 'Go to ' + h.label);
+            arrow.innerHTML = ARROW_SVG;
+            arrow.addEventListener('click', go);
+            tourLayer.insertBefore(arrow, tourLayer.firstChild);
+          }
+          tourButtons.push({h:h,button:button,arrow:arrow});
         });
       };
       window.__tourPlace = function(on) { placing = !!on; canvas.style.cursor = placing ? 'crosshair' : ''; };
+      window.__tourShowLabels = function(on) { showLabels = !!on; };
       window.__tourGetView = function() { post({type:'tourOpening',yawDeg:state.yaw,pitchDeg:state.pitch,hfov:state.hfov}); };
       window.__tourSetView = function(view) { if (!CFG.tour) return; anim = null; state.tinyPlanet=false; state.stereo=0; state.velYaw=state.velPitch=0; state.yaw=clampYaw(view.yawDeg); state.pitch=clampPitch(view.pitchDeg); state.hfov=clampHfov(view.hfov||CFG.initialHfov); };
       function layoutTourHotspots() {
         if (!CFG.tour) return;
-        var w=canvas.clientWidth,h=canvas.clientHeight;
+        var w=canvas.clientWidth,h=canvas.clientHeight,cx=w/2,cy=h/2,near=Math.min(w,h)*0.22;
+        var arrowsOn = !placing && state.stereo < 0.2;
+        var s = Math.max(0.6, Math.min(1.6, 55 / Math.max(20, state.hfov)));
+        // Arrows lie on the floor in the lower part of whatever view is showing.
+        var halfV = Math.atan(Math.tan(state.hfov * DEG2RAD / 2) / Math.max(0.25, w / Math.max(1, h))) / DEG2RAD;
+        var arrowPitch = Math.max(-60, Math.min(-18, state.pitch - halfV * 0.62));
         tourButtons.forEach(function(entry) {
           var p=tourProject(entry.h.yawDeg,entry.h.pitchDeg,state,w,h);
-          var visible=p && p.x>=0 && p.x<=w && p.y>=0 && p.y<=h;
-          entry.button.style.visibility=visible?'visible':'hidden'; entry.button.style.display=visible?'block':'none';
-          if(visible) { entry.button.style.left=p.x+'px'; entry.button.style.top=p.y+'px'; }
+          var visible=p && p.x>=-30 && p.x<=w+30 && p.y>=-30 && p.y<=h+30;
+          entry.button.style.display=visible?'block':'none';
+          if(visible) {
+            entry.button.style.transform='translate3d('+p.x+'px,'+p.y+'px,0)';
+            entry.button.classList.toggle('near', showLabels || Math.hypot(p.x-cx,p.y-cy) < near);
+          }
+          if (entry.arrow) {
+            // Two points on the floor along the door's direction give the arrow's on-screen heading.
+            var a0 = arrowsOn ? tourProject(entry.h.yawDeg, arrowPitch, state, w, h) : null;
+            var a1 = a0 ? tourProject(entry.h.yawDeg, arrowPitch + 5, state, w, h) : null;
+            var av = a0 && a1 && a0.x>=-40 && a0.x<=w+40 && a0.y>=-40 && a0.y<=h+40;
+            entry.arrow.style.display = av ? 'block' : 'none';
+            if (av) {
+              var ang = Math.atan2(a1.y-a0.y, a1.x-a0.x) * 180 / Math.PI + 90;
+              entry.arrow.style.transform = 'translate3d('+a0.x+'px,'+a0.y+'px,0) rotate('+ang+'deg) scale('+s+','+(s*0.62)+')';
+            }
+          }
         });
       }
       if (CFG.tour) window.__tourSetHotspots(CFG.tour.hotspots);
@@ -339,20 +410,47 @@ export function buildViewerHtml(
         gl.useProgram(program);
         gl.uniform1i(uTexLoc, 0);
         gl.uniform1f(uAspectLoc, canvas.width / Math.max(1, canvas.height));
-        gl.uniform1f(uYawLoc, state.yaw * DEG2RAD);
-        gl.uniform1f(uPitchLoc, state.pitch * DEG2RAD);
-        gl.uniform1f(uHfovLoc, state.hfov * DEG2RAD);
-        gl.uniform1f(uStereoLoc, state.stereo);
         gl.uniform1f(uHaovLoc, CFG.haov * DEG2RAD);
         gl.uniform1f(uVaovLoc, CFG.vaov * DEG2RAD);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.disable(gl.BLEND);
+        drawView(tex, state, 1);
+        if (fade) {
+          // The room being left is drawn over the new one and fades out.
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+          drawView(fade.tex, fade.view, fade.alpha);
+          gl.disable(gl.BLEND);
+        }
         layoutTourHotspots();
+      }
+
+      function drawView(texture, view, alpha) {
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.uniform1f(uYawLoc, view.yaw * DEG2RAD);
+        gl.uniform1f(uPitchLoc, view.pitch * DEG2RAD);
+        gl.uniform1f(uHfovLoc, view.hfov * DEG2RAD);
+        gl.uniform1f(uStereoLoc, view.stereo);
+        gl.uniform1f(uAlphaLoc, alpha);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
 
       var lastTickMs = performance.now();
       function loop(nowMs) {
         var dt = Math.min(0.05, Math.max(0.001, (nowMs - lastTickMs) / 1000));
         lastTickMs = nowMs;
+
+        if (fade) {
+          var ft = Math.min(1, (nowMs - fade.startMs) / fade.durationMs);
+          var fe = easeInOutCubic(ft);
+          fade.alpha = 1 - fe;
+          // Keep walking into the old room as it disappears.
+          fade.view.hfov = fade.fromHfov + (fade.toHfov - fade.fromHfov) * fe;
+          if (ft >= 1) {
+            gl.deleteTexture(fade.tex);
+            fade = null;
+            tourLayer.classList.remove('busy');
+          }
+        }
 
         if (anim) {
           var elapsed = nowMs - anim.startMs;
@@ -641,7 +739,8 @@ export function buildViewerHtml(
         return p;
       }
 
-      function uploadTexture(image, widthLimit) {
+      function uploadTexture(image, widthLimit, target) {
+        var targetTex = target || tex;
         var srcW = image.naturalWidth;
         var srcH = image.naturalHeight;
         if (!srcW || !srcH) {
@@ -677,7 +776,7 @@ export function buildViewerHtml(
           sourceEl = off;
         }
         while (gl.getError() !== gl.NO_ERROR) { /* clear stale errors */ }
-        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.bindTexture(gl.TEXTURE_2D, targetTex);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapAround ? gl.REPEAT : gl.CLAMP_TO_EDGE);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceEl);
         var glErr = gl.getError();
@@ -760,6 +859,111 @@ export function buildViewerHtml(
         };
         img.src = dataUri;
       };
+
+      // Move to another room without reloading the page: turn toward the door that was tapped and
+      // step in while the next room decodes, then cross-fade into it as the old room keeps
+      // zooming in and the new one settles into its opening view.
+      var APPROACH_MS = 520, FADE_MS = 700, approach = null;
+      function startApproach(yawDeg, pitchDeg) {
+        var from = { yaw: state.yaw, pitch: state.pitch, hfov: state.hfov, stereo: state.stereo };
+        state.tinyPlanet = false;
+        state.autoRotate = false;
+        var aimPitch = Math.max(-20, Math.min(15, pitchDeg * 0.5));
+        var stepHfov = Math.max(30, Math.min(state.stereo > 0.2 ? CFG.initialHfov : state.hfov, 100) * 0.72);
+        animateTo(aimPitch, stepHfov, 0, APPROACH_MS, yawDeg);
+        var mine = { ends: performance.now() + APPROACH_MS, t: performance.now() };
+        approach = mine;
+        // If no room follows (the app refused the move), ease back to where the view was.
+        setTimeout(function () {
+          if (approach !== mine || transitioning) return;
+          approach = null;
+          if (from.stereo > 0.2) window.__setTinyPlanet(true);
+          else animateTo(from.pitch, from.hfov, 0, 420, from.yaw);
+        }, 2500);
+        return mine.ends;
+      }
+      window.__tourGoTo = function (imageUrl, tourCfg) {
+        if (!CFG.tour || !state.textureReady) return false;
+        var seq = ++goSeq;
+        upgradeSeq++;
+        var tap = lastTap && performance.now() - lastTap.t < 4000 ? lastTap : null;
+        lastTap = null;
+        transitioning = true;
+        pendingHotspots = (tourCfg && tourCfg.hotspots) || [];
+        tourLayer.classList.add('busy');
+        var approachEnds;
+        if (approach && performance.now() - approach.t < 2500) {
+          approachEnds = approach.ends;
+        } else {
+          approachEnds = startApproach(tap ? tap.yawDeg : state.yaw, tap ? tap.pitchDeg : state.pitch);
+        }
+        approach = null;
+        var img = new Image();
+        if (!/^data:/i.test(imageUrl)) img.crossOrigin = 'anonymous';
+        img.onload = function () {
+          if (seq !== goSeq) return;
+          setTimeout(function () {
+            if (seq === goSeq) enterRoom(img, tourCfg || {});
+          }, Math.max(0, approachEnds - performance.now()));
+        };
+        img.onerror = function () {
+          if (seq !== goSeq) return;
+          finishTransition();
+          post({ type: 'error', code: 'image', message: 'The next room could not be loaded.' });
+        };
+        img.src = imageUrl;
+        return true;
+      };
+      function finishTransition() {
+        transitioning = false;
+        var next = pendingHotspots;
+        pendingHotspots = null;
+        if (next) window.__tourSetHotspots(next);
+        if (!fade) tourLayer.classList.remove('busy');
+      }
+
+      function enterRoom(img, tourCfg) {
+        var next = createPanoTexture(), info;
+        try {
+          info = uploadTexture(img, undefined, next);
+        } catch (err) {
+          gl.deleteTexture(next);
+          finishTransition();
+          post({ type: 'error', code: 'texture', message: err && err.message ? err.message : 'Unable to upload the next room to the GPU.' });
+          return;
+        }
+        if (fade) gl.deleteTexture(fade.tex);
+        fade = {
+          tex: tex,
+          view: { yaw: state.yaw, pitch: state.pitch, hfov: state.hfov, stereo: state.stereo },
+          fromHfov: state.hfov,
+          toHfov: state.hfov * 0.6,
+          alpha: 1,
+          startMs: performance.now(),
+          durationMs: FADE_MS,
+        };
+        tex = next;
+        var opening = tourCfg.opening || { yawDeg: 0, pitchDeg: 0 };
+        CFG.tour = { hotspots: tourCfg.hotspots || [], opening: opening };
+        anim = null;
+        state.velYaw = 0;
+        state.velPitch = 0;
+        state.stereo = 0;
+        state.yaw = clampYaw(opening.yawDeg || 0);
+        state.pitch = clampPitch(opening.pitchDeg || 0);
+        var openHfov = clampHfov(opening.hfov || CFG.initialHfov);
+        state.hfov = openHfov * 0.78;
+        animateTo(state.pitch, openHfov, 0, FADE_MS, state.yaw);
+        finishTransition();
+        post({
+          type: 'roomLoaded',
+          textureWidth: info.width,
+          textureHeight: info.height,
+          sourceWidth: info.sourceWidth,
+          sourceHeight: info.sourceHeight,
+          maxTextureSize: info.maxTextureSize,
+        });
+      }
 
       window.__retryLoad = function () {
         post({ type: 'retrying' });
