@@ -164,11 +164,7 @@ export function HomeScreen({
           <PillButton label="Explore" variant="secondary" onPress={onOpenExplore} style={styles.ctaSecondary} />
         </View>
 
-        <Pressable onPress={onOpenTours} accessibilityRole="button" style={({pressed})=>[styles.tourEntry,pressed&&{opacity:.65}]}>
-          <Ionicons name="business-outline" size={26} color={colors.accent}/>
-          <View style={{flex:1,gap:4}}><Text style={{color:colors.textPrimary,fontSize:17,fontWeight:'700'}}>Virtual tours</Text><Text style={{color:colors.textSecondary,fontSize:13}}>Connect rooms and floors</Text></View>
-          <Ionicons name="chevron-forward" size={20} color={colors.accent}/>
-        </Pressable>
+        <PillButton label="Virtual tours" trailingArrow onPress={onOpenTours} style={styles.tourEntry} />
 
         <Pressable
           onPress={onUploadGallery}
@@ -237,7 +233,6 @@ export function HomeScreen({
 }
 
 const styles = StyleSheet.create({
-  tourEntry:{flexDirection:'row',alignItems:'center',gap:12,borderWidth:1,borderColor:colors.accentBorder,backgroundColor:colors.panel,padding:14,borderRadius:14},
   root: { flex: 1, backgroundColor: colors.canvas },
   scroll: { paddingHorizontal: SCREEN_PADDING },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
@@ -261,6 +256,7 @@ const styles = StyleSheet.create({
     lineHeight: 23,
   },
   ctaRow: { flexDirection: 'row', gap: 12, marginTop: 26 },
+  tourEntry: { marginTop: 12 },
   ctaPrimary: { flex: 1.1 },
   ctaSecondary: { flex: 1 },
   importLink: {

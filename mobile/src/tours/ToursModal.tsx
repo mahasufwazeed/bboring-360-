@@ -1,3 +1,8 @@
+import { PlanEditor } from './PlanEditor';
+import { LinkEditor } from './LinkEditor';
+import { CheckPanel, Sections, Switcher, Connections, GuestStrip, t, type Section } from './TourPanels';
+import { RouteMap } from './RouteMap';
+import { Action, EmptyFloor, e } from './EditorControls';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -9,12 +14,13 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { renderAndRelease } from '../utils/imageManip';
 import type { SavedPanoramaItem } from '../types';
 import { newDraftId } from '../services/captureDrafts';
-import { addFloor, addRoom, angle, createTour, eligibleScan, graphEdges, newId, PROPERTY_TYPES, reachableRooms, removeFloor, removeRooms, reorder, updateRoom, type Hotspot, type PropertyType, type Room, type Tour, type ViewAngle } from './model';
-import { deleteTour, loadTours, saveTour } from './storage';
+import { addFloor, addRoom, angle, createTour, eligibleScan, newId, PROPERTY_TYPES, removeFloor, removeRooms, reorder, updateRoom, type Hotspot, type PropertyType, type Room, type Tour, type ViewAngle } from './model';
+import { deleteTour, loadTours, saveTour, saveFloorPlan } from './storage';
+import { PropertyList } from './PropertyList';
+import { PillButton } from '../components/ui';
 import { TourManual } from './TourManual';
 import { TourIntro } from './TourIntro';
 import { loadTourIntroSeen, saveTourIntroSeen } from '../services/firstRun';
-import { FloorPlan } from './FloorPlan';
 import { TourViewer } from './TourViewer';
 import { exportTour } from './exportTour';
 
@@ -38,6 +44,9 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
   const insets=useSafeAreaInsets();
   const [manual,setManual]=useState<number|null>(null);
   const openManual=(topic:number)=>{Keyboard.dismiss();setManual(topic);};
+  const [section,setSection]=useState<Section>('Rooms');
+  const [plan,setPlan]=useState(false);
+  const [menu,setMenu]=useState<'property'|'floor'|null>(null);
   const [tours,setTours]=useState<Tour[]>([]);
   const [selected,setSelected]=useState<string|null>(null);
   const [floorId,setFloorId]=useState('');
@@ -48,6 +57,14 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
   const [form,setForm]=useState<Form>(null);
   const [picker,setPicker]=useState(false);
   const [page,setPage]=useState<'edit'|'hotspots'|'preview'>('edit');
+  const [notice, setNotice] = useState('');
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(()=>()=>clearTimeout(timer.current),[]);
+  const notify = (text: string) => {
+    clearTimeout(timer.current);
+    setNotice(text);
+    timer.current = setTimeout(()=>setNotice(''), 2200);
+  };
   const [placing,setPlacing]=useState(false);
   const [hotspot,setHotspot]=useState<Hotspot|null>(null);
   const [showPlan,setShowPlan]=useState(false);
@@ -84,17 +101,17 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
   const scan=room?scans.find(p=>p.id===room.scanId&&eligibleScan(p)):undefined;
   const available=scans.filter(eligibleScan);
   const roomScan=(r:Room)=>scans.find(p=>p.id===r.scanId&&eligibleScan(p));
-  const commit=async(next:Tour)=>{
+  const commit=async(next:Tour,planFloorId?:string)=>{
     if(lock.current)return false;lock.current=true;setBusy(true);
-    try{const data=await saveTour(next);setTours(data);return true;}
+    try{const data=planFloorId?await saveFloorPlan(next,planFloorId):await saveTour(next);setTours(data);return true;}
     catch(e){Alert.alert('Not saved',e instanceof Error?e.message:'Could not save this tour.');return false;}
     finally{lock.current=false;setBusy(false);}
   };
   const change=(next:Tour)=>void commit(next);
-  const open=(t:Tour)=>{setSelected(t.id);setFloorId(t.floors[0]?.id||'');setRoomId('');setForm(null);setPicker(false);setPage('edit');setShowPlan(false);setNewProperty(false);};
+  const open=(t:Tour)=>{setSection('Rooms');setPlan(false);setMenu(null);setSelected(t.id);setFloorId(t.floors[0]?.id||'');setRoomId('');setForm(null);setPicker(false);setPage('edit');setShowPlan(false);setNewProperty(false);};
   const chooseRoom=(r:Room)=>{setRoomId(r.id);setFloorId(r.floorId);setForm(null);setPicker(false);setHotspot(null);setPlacing(false);};
-  const chooseFloor=(id:string)=>{setFloorId(id);setRoomId('');setForm(null);setPicker(false);};
-  const back=()=>{if(lock.current||exportMessage)return;if(page!=='edit'){setPage('edit');setPlacing(false);setHotspot(null);setShowPlan(false);}else if(picker){setPicker(false);}else if(form){setForm(null);}else if(selected){setSelected(null);setRoomId('');}else if(newProperty){setNewProperty(false);}else onClose();};
+  const chooseFloor=(id:string)=>{setMenu(null);setFloorId(id);setRoomId('');setForm(null);setPicker(false);};
+  const back=()=>{if(lock.current||exportMessage)return;if(page==='hotspots'&&hotspot){if(placing)setPlacing(false);else setHotspot(null);return;}setNotice('');if(showPlan){setShowPlan(false);return;}if(page!=='edit'){setPage('edit');setPlacing(false);setHotspot(null);setShowPlan(false);setPlan(false);}else if(picker){setPicker(false);}else if(form){setForm(null);}else if(menu){setMenu(null);}else if(plan){setPlan(false);}else if(section!=='Rooms'){setSection('Rooms');setRoomId('');}else if(selected){setSelected(null);setRoomId('');}else if(newProperty){setNewProperty(false);}else onClose();};
   const create=async()=>{if(!name.trim())return;const fresh=createTour(name,kind);if(await commit(fresh)){open(fresh);setName('');}};
   const startCapture=async()=>{
     if(!tour||!room||captureDisabled||lock.current)return;
@@ -117,9 +134,7 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
       const resized=await renderAndRelease(ImageManipulator.manipulate(asset.uri).resize({width:Math.min(1600,asset.width||1600)}),img=>img.saveAsync({format:SaveFormat.JPEG,compress:.9}));
       const local=new File(resized.uri),target=new File(dir,tour.id+'-'+floor.id+'-'+newId()+'.jpg');
       await local.copy(target);try{local.delete();}catch{}
-      const ok=await commit({...tour,floors:tour.floors.map(f=>f.id===floor.id?{...f,planUri:target.uri}:f)});
-      if(!ok)target.delete();
-      else if(floor.planUri)try{new File(floor.planUri).delete();}catch{}
+      return target.uri;
     }catch(e){Alert.alert('Floor plan import failed',e instanceof Error?e.message:String(e));}
   };
   const runExport=async(format:'html'|'zip')=>{
@@ -135,100 +150,180 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
     if(hotspot.kind!=='info'&&(!hotspot.targetRoomId||hotspot.targetRoomId===room.id||!tour.rooms.some(r=>r.id===hotspot.targetRoomId)))return;
     if(hotspot.kind==='info'&&!hotspot.text?.trim())return;
     const h={...hotspot,label:hotspot.label.trim(),targetRoomId:hotspot.kind==='info'?undefined:hotspot.targetRoomId,text:hotspot.kind==='info'?hotspot.text?.trim():undefined};
-    if(await commit(updateRoom(tour,room.id,{hotspots:[...room.hotspots.filter(x=>x.id!==h.id),h]}))){setHotspot(null);setPlacing(false);}
+    if(await commit(updateRoom(tour,room.id,{hotspots:[...room.hotspots.filter(x=>x.id!==h.id),h]}))){notify(h.kind==='info'?'Note saved':'Arrow saved');setHotspot(null);setPlacing(false);}
   };
   const hotspotTap=(h:Hotspot)=>{
-    if(page==='hotspots'){setHotspot(h);setPlacing(false);return;}
+    if(page==='hotspots'){if(hotspot||lock.current)return;setNotice('');setHotspot(h);setPlacing(false);return;}
     if(h.kind==='info'){Alert.alert(h.label,h.text||'');return;}
     const target=tour?.rooms.find(r=>r.id===h.targetRoomId);
     if(!target||!roomScan(target)){Alert.alert('Room unavailable','This room’s scan is missing. Reattach it in the editor.');return;}
     chooseRoom(target);
   };
-  const place=(a:ViewAngle)=>{setPlacing(false);setHotspot(h=>h?{...h,...a}:{...a,id:newId(),kind:'room',label:'',targetRoomId:undefined});};
+  const place=(a:ViewAngle)=>{if(lock.current)return;setNotice('');setPlacing(false);setHotspot(h=>h?{...h,...a}:{...a,id:newId(),kind:'room',label:'',targetRoomId:undefined});};
+  const floorRooms=tour?.rooms.filter(r=>r.floorId===floor?.id)||[];
+  const previewRoom=page==='preview'&&room&&tour
+    ? {...room,hotspots:room.hotspots.filter(h=>h.kind==='info'||tour.rooms.some(r=>r.id===h.targetRoomId&&roomScan(r)))}
+    : page==='hotspots'&&room&&hotspot
+      ? {...room,hotspots:placing?[]:[{...hotspot,label:hotspot.label||(hotspot.kind==='info'?'New note':'New arrow')}]}
+      : room;
   const readyCount=tour?.rooms.filter(roomScan).length||0;
-  const disconnected=tour&&tour.startRoomId?tour.rooms.filter(r=>!reachableRooms(tour,tour.startRoomId!).has(r.id)).length:0;
-  const title=page==='hotspots'?'Navigation hotspots':page==='preview'?tour?.name||'Preview':tour?.name||'Virtual tours';
+  const focus=floorRooms.find(r=>r.id===roomId) || floorRooms.find(r=>r.id===tour?.startRoomId) || floorRooms[0];
+  const switchSection=(key:Section)=>{if(key===section)return;setSection(key);setMenu(null);setForm(null);setPicker(false);setPlan(false);if(key==='Rooms')setRoomId('');};
+  const editRoom=(target:Room,link=true)=>{
+    chooseRoom(target);
+    if(link&&roomScan(target))setPage('hotspots');
+    else {setSection('Rooms');setPlan(false);}
+  };
+  const title=page==='hotspots'?'Add navigation':page==='preview'?tour?.name||'Preview':tour?.name||(newProperty?'New property':'Virtual tours');
   const floorTabs=tour?<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chips}>{tour.floors.map(f=><Pressable key={f.id} onPress={()=>{
     if(page==='preview'){const next=tour.rooms.find(r=>r.floorId===f.id&&roomScan(r));if(next)chooseRoom(next);else Alert.alert('No ready room on this floor');}else chooseFloor(f.id);
-  }} style={[s.chip,f.id===floor?.id&&s.chipOn]}><Text style={[s.btnText,f.id===floor?.id&&{color:colors.accentInk}]}>{f.name}</Text></Pressable>)}</ScrollView>:null;
+  }} accessibilityRole="tab" accessibilityState={{selected:f.id===floor?.id}} style={[s.chip,{minHeight:44,justifyContent:"center",borderRadius:22},f.id===floor?.id&&s.chipOn]}><Text style={[s.btnText,f.id===floor?.id&&{color:colors.accentInk}]}>{f.name}</Text></Pressable>)}</ScrollView>:null;
   if(!visible)return null;
+  if(plan && tour && floor && section==='Connect' && page==='edit') {
+    return <PlanEditor key={floor.id} tour={tour} floor={floor} initial={focus?.id} insets={insets}
+      save={next=>commit(next,floor.id)} close={()=>setPlan(false)} pickImage={importPlan}
+      removeImage={uri=>{try{new File(uri).delete();}catch{/* Best-effort cleanup after save or discard. */}}}/>;
+  }
   return <Modal visible={visible} animationType="slide" onRequestClose={back} presentationStyle="fullScreen" statusBarTranslucent>
     <View style={[s.root,{paddingTop:insets.top+6,paddingBottom:Math.max(10,insets.bottom)}]}>
-      <View style={s.header}><Pressable accessibilityLabel="Back" onPress={back} hitSlop={12}><Ionicons name="arrow-back" size={24} color={colors.textPrimary}/></Pressable><Text numberOfLines={1} style={s.title}>{title}</Text>{busy?<ActivityIndicator color={colors.accent}/>:null}
-        <Btn label="Help" onPress={()=>openManual(page==='preview'?8:page==='hotspots'?5:!tour?0:!room?2:!scan?3:5)}/>
+      <View style={s.header}><Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={back} hitSlop={12}><Ionicons name="arrow-back" size={24} color={colors.textPrimary}/></Pressable><View style={{flex:1,gap:3}}>
+          <Text numberOfLines={1} style={{fontSize:21,fontWeight:'700',color:colors.textPrimary}}>{title}</Text>
+          {room&&page==='hotspots'&&<Text numberOfLines={1} style={s.meta}>{room.name} · {getFloorName(room.floorId)}</Text>}
+          {tour&&page==='edit'&&<Text style={s.meta}>{tour.propertyType} · {tour.floors.length} {tour.floors.length===1?'floor':'floors'} · {readyCount}/{tour.rooms.length} captured</Text>}
+        </View>
+        {tour&&page==='edit'&&<>
+          <Pressable accessibilityLabel="Property options" accessibilityRole="button" style={t.circle} onPress={()=>{setForm(null);setMenu(menu==='property'?null:'property');}}>
+            <Ionicons name="ellipsis-horizontal" size={20} color={colors.textPrimary}/>
+          </Pressable>
+          {!!readyCount&&<Pressable accessibilityLabel="Preview tour" accessibilityRole="button" style={[t.circle,t.on]} disabled={busy} onPress={preview}>
+            <Ionicons name="play" color={colors.accentInk} size={21}/>
+          </Pressable>}
+        </>}{busy?<ActivityIndicator color={colors.accent}/>:null}
+        {(!tour||page!=='edit')&&<Btn label="Help" onPress={()=>openManual(page==='preview'?8:page==='hotspots'?5:!tour?(newProperty?1:0):plan?7:!room?2:!scan?3:5)}/>}
       </View>
+      {tour&&page==='edit'&&<View style={{paddingHorizontal:16,paddingTop:10}}>
+        <Sections value={section} change={switchSection}/>
+        {menu==='property'&&<View style={[s.row,{marginTop:8}]}><Btn label="Help" onPress={()=>openManual(section==='Publish'?9:section==='Connect'?7:2)}/><Btn label="Rename property" onPress={()=>{setForm('renameTour');setMenu(null);}}/><Btn label="Delete" danger disabled={busy} onPress={()=>confirm('Delete property?','The original scans stay in your Library.',()=>{void deleteTour(tour.id).then(d=>{setTours(d);setSelected(null);}).catch(e=>Alert.alert('Not deleted',String(e)));})}/></View>}
+        {form==='renameTour'&&<NameForm title="Property name" initial={tour.name} onCancel={()=>setForm(null)} onSave={v=>{change({...tour,name:v});setForm(null);}}/>}
+      </View>}
       {manual!==null?<TourManual initial={manual} close={()=>setManual(null)}/>:null}
       {intro?<TourIntro onDone={closeIntro}/>:null}
       {loadError?<View style={s.content}><Text style={s.error}>{loadError}</Text><Btn label="Close" onPress={onClose}/></View>:loading?<ActivityIndicator style={{margin:20}} color={colors.accent}/>:null}
       {!loadError&&!loading&&page!=='edit'&&tour&&room?<>
-        <Text style={[s.meta,{paddingHorizontal:16,paddingBottom:8}]}>{getFloorName(room.floorId)} · {room.name}</Text>
-        <TourViewer room={room} scan={scan} editing={page==='hotspots'} placing={placing} onPlace={place}
-          onOpening={a=>{change(updateRoom(tour,room.id,{opening:angle(a)}));}} onHotspot={hotspotTap}/>
-        {page==='preview'?<View style={{padding:12,gap:8}}>
-          <View style={s.row}><Btn label={showPlan?'Hide floor plan':'Floor plan'} onPress={()=>setShowPlan(v=>!v)}/><Text style={s.meta}>Choose a room or tap a hotspot</Text></View>
-          {floorTabs}
-          {showPlan&&floor?<FloorPlan tour={tour} floorId={floor.id} current={room.id} onRoom={r=>roomScan(r)?chooseRoom(r):Alert.alert('Room scan missing')}/>:null}
-          <ScrollView horizontal contentContainerStyle={s.chips}>{tour.rooms.filter(r=>r.floorId===floor?.id).map(r=><Pressable key={r.id} disabled={!roomScan(r)} onPress={()=>chooseRoom(r)} style={[s.roomStrip,r.id===room.id&&s.selected]}>{roomScan(r)?<Image source={{uri:roomScan(r)!.thumbnailUri}} style={s.stripImage}/>:null}<Text style={s.btnText} numberOfLines={1}>{r.name}</Text></Pressable>)}</ScrollView>
-        </View>:<ScrollView style={{maxHeight:hotspot?300:155}} contentContainerStyle={{padding:12,gap:8}} keyboardShouldPersistTaps="handled">
-          <View style={s.row}><Btn label={placing?'Cancel placement':'+ Place hotspot'} primary onPress={()=>{setHotspot(null);setPlacing(v=>!v);}} disabled={busy}/><Text style={s.meta}>{placing?'Tap the doorway or point in the panorama.':'Tap a hotspot to edit.'}</Text></View>
-          {hotspot?<View style={s.panel}>
-            <Text style={s.meta}>{hotspot.yawDeg.toFixed(1)}° yaw · {hotspot.pitchDeg.toFixed(1)}° pitch</Text>
-            <View style={s.row}>{(['room','stairs','info'] as const).map(k=><Btn key={k} label={k==='room'?'Door':k==='stairs'?'Stair':'Info'} primary={hotspot.kind===k} onPress={()=>setHotspot({...hotspot,kind:k})}/>)}</View>
-            {hotspot.kind==='info'?<Field label="Information" value={hotspot.text||''} onChange={v=>setHotspot({...hotspot,text:v})}/>:<><Text style={s.meta}>Destination room</Text><ScrollView horizontal contentContainerStyle={s.chips}>{tour.rooms.filter(r=>r.id!==room.id).map(r=><Btn key={r.id} label={r.name+' · '+getFloorName(r.floorId)} primary={hotspot.targetRoomId===r.id} onPress={()=>setHotspot({...hotspot,targetRoomId:r.id,label:hotspot.label||r.name})}/>)}</ScrollView></>}
-            <Field label="Label" value={hotspot.label} onChange={v=>setHotspot({...hotspot,label:v})}/>
-            <View style={s.row}><Btn label="Move point" onPress={()=>setPlacing(true)}/><Btn label="Cancel" onPress={()=>{setHotspot(null);setPlacing(false);}}/><Btn label="Save" primary disabled={busy||!hotspot.label.trim()||(hotspot.kind==='info'?!hotspot.text?.trim():!hotspot.targetRoomId)} onPress={()=>void saveHotspot()}/></View>
-            {room.hotspots.some(h=>h.id===hotspot.id)?<Btn danger label="Delete hotspot" onPress={()=>{change(updateRoom(tour,room.id,{hotspots:room.hotspots.filter(h=>h.id!==hotspot.id)}));setHotspot(null);setPlacing(false);}}/>:null}
-          </View>:<ScrollView horizontal contentContainerStyle={s.chips}>{room.hotspots.map(h=><Btn key={h.id} label={h.label} onPress={()=>setHotspot(h)}/>)}</ScrollView>}
-        </ScrollView>}
-      </>:!loadError&&!loading?<ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
-        {!tour?<>
-          <Text style={s.heading}>Your properties</Text><Text style={s.meta}>Create connected room-by-room 360° experiences.</Text>
-          <Pressable accessibilityRole="button" onPress={()=>openManual(0)} style={s.listItem}>
-            <Ionicons name="book-outline" color={colors.accent} size={23}/>
-            <Text style={[s.itemTitle,{flex:1}]}>Virtual tour user manual</Text>
-            <Ionicons name="chevron-forward" color={colors.textSecondary} size={19}/>
-          </Pressable>
-          <Pressable accessibilityRole="button" onPress={()=>{Keyboard.dismiss();setIntro(true);}} style={s.listItem}>
-            <Ionicons name="play-circle-outline" color={colors.accent} size={23}/>
-            <Text style={[s.itemTitle,{flex:1}]}>How virtual tours work</Text>
-            <Ionicons name="chevron-forward" color={colors.textSecondary} size={19}/>
-          </Pressable>
-          <Btn primary label="+ Create property" onPress={()=>setNewProperty(true)}/>
-          {newProperty?<View style={s.panel}><Field label="Property name" value={name} onChange={setName} placeholder="Sky Garden Villa"/><Text style={s.meta}>Property type</Text><View style={s.row}>{PROPERTY_TYPES.map(k=><Btn key={k} label={k} primary={kind===k} onPress={()=>setKind(k)}/>)}</View><Btn primary label="Create tour" disabled={!name.trim()||busy} onPress={()=>void create()}/></View>:null}
-          {tours.map(t=><Pressable key={t.id} style={s.listItem} onPress={()=>open(t)}>
-            {t.rooms.map(roomScan).find(Boolean)?<Image style={s.thumb} source={{uri:t.rooms.map(roomScan).find(Boolean)!.thumbnailUri}}/>:<View style={s.icon}><Ionicons name="business-outline" size={24} color={colors.accent}/></View>}<View style={{flex:1,gap:4}}><Text style={s.itemTitle}>{t.name}</Text><Text style={s.meta}>{t.propertyType} · {t.floors.length} floors · {t.rooms.length} rooms</Text></View><Ionicons name="chevron-forward" size={20} color={colors.textSecondary}/>
-          </Pressable>)}
-          {!tours.length&&!newProperty?<Text style={s.meta}>No tours yet. Create a property to begin.</Text>:null}
-        </>:<>
-          <Text style={s.meta}>{tour.propertyType} · {tour.floors.length} floors · {readyCount}/{tour.rooms.length} rooms ready</Text>
-          <View style={s.row}><Btn label="Preview tour" primary disabled={!readyCount||busy} onPress={preview}/><Btn label="Rename property" onPress={()=>setForm('renameTour')}/><Btn label="Delete" danger disabled={busy} onPress={()=>confirm('Delete property?','The original scans stay in your Library.',()=>{void deleteTour(tour.id).then(d=>{setTours(d);setSelected(null);}).catch(e=>Alert.alert('Not deleted',String(e)));})}/></View>
-          {form==='renameTour'?<NameForm title="Property name" initial={tour.name} onCancel={()=>setForm(null)} onSave={v=>{change({...tour,name:v});setForm(null);}}/>:null}
-          <Text style={s.heading}>Floors</Text>{floorTabs}
-          <View style={s.row}><Btn label="+ Floor" onPress={()=>setForm('floor')}/>{floor?<><Btn label="Rename" onPress={()=>setForm('renameFloor')}/><Btn label="Move up" onPress={()=>change({...tour,floors:reorder(tour.floors,floor.id,-1)})}/><Btn label="Move down" onPress={()=>change({...tour,floors:reorder(tour.floors,floor.id,1)})}/><Btn danger label="Delete floor" disabled={tour.floors.length<2||busy} onPress={()=>confirm('Delete floor?','Rooms and their links will be removed from this tour, not the Library.',()=>{change(removeFloor(tour,floor.id));setRoomId('');setFloorId('');})}/></>:null}</View>
+        <TourViewer room={previewRoom||room} scan={scan} editing={page==='hotspots'} placing={page==='hotspots'&&(!hotspot||placing)}
+          idle={!hotspot} onPlace={place} onHotspot={hotspotTap}
+          onOpening={async a=>{
+            if(await commit(updateRoom(tour,room.id,{opening:angle(a)})))notify('Start view saved');
+          }}/>
+        {page==='preview'?<GuestStrip tour={tour} room={room} scan={roomScan} select={chooseRoom} show={showPlan} toggle={()=>setShowPlan(v=>!v)}/>:
+          hotspot&&!placing?<LinkEditor key={hotspot.id} tour={tour} room={room} point={hotspot} busy={busy}
+            change={setHotspot} save={()=>void saveHotspot()} cancel={()=>setHotspot(null)} move={()=>setPlacing(true)}
+            remove={async()=>{
+              if(await commit(updateRoom(tour,room.id,{hotspots:room.hotspots.filter(h=>h.id!==hotspot.id)}))){
+                setHotspot(null);notify('Marker deleted');
+              }
+            }}/>:
+          <View style={{alignItems:'center',gap:6,padding:16}}>
+            <Text accessibilityLiveRegion="polite" style={{color:notice?colors.accent:colors.textPrimary,fontWeight:'700',fontSize:18,textAlign:'center'}}>
+              {notice|| (placing?'Tap the new spot.':'Tap a doorway to add an arrow.')}
+            </Text>
+            {placing?<Btn label="Cancel" onPress={()=>setPlacing(false)}/>:<Text style={[s.meta,{textAlign:'center'}]}>
+              {room.hotspots.length?'Drag to look around. Tap an arrow to edit it.':'Drag to look around.'}
+            </Text>}
+          </View>}
+      </>:!loadError&&!loading?<ScrollView key={tour ? tour.id+section+(form==='floor'||form==='room'?form:'') : (newProperty?'create':'list')} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+        {!tour?newProperty?(
+          <View style={{gap:18,padding:4}}>
+            <Field label="Property name" value={name} onChange={setName} placeholder="Sky Garden Villa"/>
+            <View style={{gap:10}}>
+              <Text style={s.meta}>Property type</Text>
+              <View style={s.row}>{PROPERTY_TYPES.map(k=>(
+                <Pressable key={k} onPress={()=>setKind(k)} accessibilityRole="button" accessibilityState={{selected:kind===k}}
+                  style={[s.chip,{borderRadius:24,minHeight:44,justifyContent:'center'},kind===k&&s.chipOn]}>
+                  <Text style={[s.btnText,kind===k&&{color:colors.accentInk}]}>{k}</Text>
+                </Pressable>
+              ))}</View>
+            </View>
+            <Text style={s.meta}>We’ll add the ground floor. You can add more floors later.</Text>
+            <PillButton label="Create tour" trailingArrow disabled={!name.trim()||busy} onPress={()=>void create()}/>
+            <PillButton label="Cancel" variant="secondary" disabled={busy} onPress={back}/>
+          </View>
+        ):(
+          <PropertyList tours={tours} roomScan={roomScan} open={t=>{open(t);if(!t.rooms.length)setForm('room');}}
+            create={()=>setNewProperty(true)} help={()=>openManual(0)} intro={()=>{Keyboard.dismiss();setIntro(true);}}/>
+        ):<>
+          {section!=='Publish' && <>
+          <View style={e.line}>
+            <View style={{flex:1}}>{floorTabs}</View>
+            <Action compact icon="options-outline" label="Floor options" expanded={menu==='floor'}
+              onPress={()=>{setForm(null);setMenu(menu==='floor'?null:'floor');}}/>
+          </View>
+          {menu==='floor' && floor && <View style={s.row}><Btn label="Rename" onPress={()=>{setForm('renameFloor');setMenu(null);}}/><Btn disabled={tour.floors[0]===floor||busy} label="Move up" onPress={()=>change({...tour,floors:reorder(tour.floors,floor.id,-1)})}/><Btn disabled={tour.floors[tour.floors.length-1]===floor||busy} label="Move down" onPress={()=>change({...tour,floors:reorder(tour.floors,floor.id,1)})}/><Btn danger label="Delete floor" disabled={tour.floors.length<2||busy} onPress={()=>confirm('Delete floor?','Rooms and their links will be removed from this tour, not the Library.',()=>{change(removeFloor(tour,floor.id));setRoomId('');setFloorId('');setMenu(null);})}/></View>}
           {form==='floor'||form==='renameFloor'?<NameForm key={form} title="Floor name" initial={form==='renameFloor'?floor?.name:tour.floors.length===1?'First Floor':''} onCancel={()=>setForm(null)} onSave={v=>{if(form==='floor'){const next=addFloor(tour,v);void commit(next).then(ok=>{if(ok)chooseFloor(next.floors[next.floors.length-1]!.id);});}else if(floor)change({...tour,floors:tour.floors.map(f=>f.id===floor.id?{...f,name:v}:f)});setForm(null);}}/>:null}
-          <View style={s.between}><Text style={s.heading}>{floor?.name||'Rooms'}</Text><Btn label="+ Room" primary onPress={()=>setForm('room')}/></View>
+          {section==='Rooms' ? <>
+          {form!=='room'&&!floorRooms.length&&<EmptyFloor onAdd={()=>{setRoomId('');setPicker(false);setForm('room');setMenu(null);}}/>}
           {form==='room'&&floor?<NameForm title="Room name" onCancel={()=>setForm(null)} onSave={v=>{const next=addRoom(tour,floor.id,v);void commit(next).then(ok=>{if(ok)chooseRoom(next.rooms[next.rooms.length-1]!);});setForm(null);}}/>:null}
-          {tour.rooms.filter(r=>r.floorId===floor?.id).map(r=>{const pano=roomScan(r);return <Pressable key={r.id} style={[s.listItem,r.id===roomId&&s.selected]} onPress={()=>chooseRoom(r)}>
+          {floorRooms.map(r=>{const pano=roomScan(r);return <React.Fragment key={r.id}>
+            <View style={[e.room,e.line,r.id===roomId&&s.selected]}>
+            <Pressable accessibilityRole="button" accessibilityState={{expanded:r.id===roomId}} style={[e.line,{flex:1}]} onPress={()=>{if(r.id===roomId){setRoomId('');setForm(null);setPicker(false);}else chooseRoom(r);}}>
             {pano?<Image source={{uri:pano.thumbnailUri}} style={s.thumb}/>:<View style={s.icon}><Ionicons name="camera-outline" color={colors.textSecondary} size={22}/></View>}
-            <View style={{flex:1,gap:4}}><Text style={s.itemTitle}>{r.name}{r.id===tour.startRoomId?' · Start':''}</Text><Text style={pano?s.meta:s.warn}>{pano?pano.qualityLabel+' · '+r.hotspots.length+' hotspots':r.scanId?'Scan missing':r.captureDraftId?'Capture pending · pick saved scan if needed':'Needs capture'}</Text></View><Ionicons name="chevron-forward" size={18} color={colors.textSecondary}/></Pressable>;})}
-          {room&&room.floorId===floor?.id?<View style={s.panel}>
+            <View style={{flex:1,gap:5}}>
+              <View style={{flexDirection:'row',gap:6,alignItems:'center',flexWrap:'wrap'}}>
+                <Text style={[s.itemTitle,{flexShrink:1}]}>{r.name}</Text>
+                {r.id===tour.startRoomId&&<View style={t.badge}><Text style={{color:colors.accentInk,fontWeight:'700',fontSize:10}}>START</Text></View>}
+              </View>
+              <View style={{flexDirection:'row',gap:4,alignItems:'center'}}>
+                <Ionicons name={pano?'checkmark-circle':'ellipse-outline'} color={pano?colors.accent:colors.warn} size={15}/>
+                <Text style={s.meta}>{pano?'Captured · '+r.hotspots.length+(r.hotspots.length===1?' hotspot':' hotspots'):r.scanId?'Scan missing':r.captureDraftId?'Capture pending':'Needs capture'}</Text>
+              </View>
+            </View></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={(pano?'Edit hotspots for ':'Add scan for ')+r.name}
+              style={[t.circle,!pano&&t.on]} onPress={()=>editRoom(r)}>
+              <Ionicons name={pano?'git-network-outline':'camera'} size={21} color={pano?colors.textPrimary:colors.accentInk}/>
+            </Pressable>
+            </View>
+          {room&&room.id===r.id?<View style={s.panel}>
             <Text style={s.itemTitle}>{room.name}</Text><Text style={s.meta}>{scan?'Full 360° attached':room.scanId?'Scan deleted or unavailable':'Capture or select a saved 360°'}</Text>
             <View style={s.row}><Btn label={scan?'Recapture':'Capture room'} primary disabled={captureDisabled||busy} onPress={()=>void startCapture()}/><Btn label="Choose from Library" disabled={busy} onPress={()=>setPicker(v=>!v)}/></View>
             {picker?<View style={{gap:8}}>{available.length===0?<Text style={s.meta}>No full 360° scans. Capture and stitch a room first.</Text>:available.map(p=><Pressable key={p.id} style={s.listItem} onPress={()=>{change(updateRoom(tour,room.id,{scanId:p.id,captureDraftId:undefined,captureJobId:undefined}));setPicker(false);}}><Image source={{uri:p.thumbnailUri}} style={s.thumb}/><View style={{flex:1}}><Text style={s.itemTitle}>{p.title}</Text><Text style={s.meta}>{p.qualityLabel} · {new Date(p.createdAt).toLocaleDateString()}</Text></View><Ionicons name="add-circle-outline" size={23} color={colors.accent}/></Pressable>)}</View>:null}
-            <View style={s.row}><Btn label="Navigation hotspots" primary disabled={!scan||busy} onPress={()=>{setPage('hotspots');setPlacing(false);setHotspot(null);}}/><Btn label="Set as start" disabled={busy||room.id===tour.startRoomId} onPress={()=>change({...tour,startRoomId:room.id})}/></View>
+            <View style={s.row}><Btn label="Add navigation" primary disabled={!scan||busy} onPress={()=>{setPage('hotspots');setPlacing(false);setHotspot(null);}}/><Btn label="Set as start" disabled={busy||room.id===tour.startRoomId} onPress={()=>change({...tour,startRoomId:room.id})}/></View>
             <View style={s.row}><Btn label="Rename room" onPress={()=>setForm('renameRoom')}/><Btn label="↑" onPress={()=>change({...tour,rooms:reorder(tour.rooms,room.id,-1)})}/><Btn label="↓" onPress={()=>change({...tour,rooms:reorder(tour.rooms,room.id,1)})}/><Btn label="Remove room" danger onPress={()=>confirm('Remove room?','The scan stays in the Library. Links to this room are removed.',()=>{change(removeRooms(tour,[room.id]));setRoomId('');})}/></View>
             {form==='renameRoom'?<NameForm title="Room name" initial={room.name} onCancel={()=>setForm(null)} onSave={v=>{change(updateRoom(tour,room.id,{name:v}));setForm(null);}}/>:null}
-            <Text style={s.meta}>Move room to floor</Text><ScrollView horizontal contentContainerStyle={s.chips}>{tour.floors.filter(f=>f.id!==room.floorId).map(f=><Btn key={f.id} label={f.name} onPress={()=>{change(updateRoom(tour,room.id,{floorId:f.id}));setFloorId(f.id);}}/>)}</ScrollView>
+            {tour.floors.length>1&&<><Text style={s.meta}>Move room to floor</Text><ScrollView horizontal contentContainerStyle={s.chips}>{tour.floors.filter(f=>f.id!==room.floorId).map(f=><Btn key={f.id} label={f.name} onPress={()=>{change(updateRoom(tour,room.id,{floorId:f.id}));setFloorId(f.id);}}/>)}</ScrollView>
+            </>}
           </View>:null}
-          <Text style={s.heading}>Interactive floor plan</Text><Text style={s.meta}>Import a floor plan or use the grid. Select a room, then tap the plan to position it. Lines show navigation links.</Text>
-          {floor?<View style={s.row}><Btn label={floor.planUri?'Replace floor plan':'Import floor plan image'} disabled={busy} onPress={()=>void importPlan()}/>{floor.planUri?<Btn label="Remove image" onPress={()=>{const uri=floor.planUri;void commit({...tour,floors:tour.floors.map(f=>f.id===floor.id?{...f,planUri:undefined}:f)}).then(ok=>{if(ok&&uri)try{new File(uri).delete();}catch{}});}}/>:null}</View>:null}
-          {floor?<FloorPlan tour={tour} floorId={floor.id} current={roomId} onRoom={chooseRoom} onPosition={room&&room.floorId===floor.id&&!busy?(x,y)=>change(updateRoom(tour,room.id,{x,y})):undefined}/>:null}
-          <Text style={s.heading}>Room connections</Text>
-          {graphEdges(tour).length?graphEdges(tour).map((e,i)=>{const a=tour.rooms.find(r=>r.id===e.from)!,b=tour.rooms.find(r=>r.id===e.to)!;return <Text key={i} style={s.meta}>{a.name} ({getFloorName(a.floorId)}) → {b.name} ({getFloorName(b.floorId)}){e.kind==='stairs'?' · Stair':''}</Text>;}):<Text style={s.meta}>Connect rooms by placing door or stair hotspots.</Text>}
-          {disconnected>0?<Text style={s.warn}>{disconnected} room(s) are not reachable by hotspots from the opening room. Guests can still use the room list.</Text>:null}
-          <Text style={s.heading}>Export & publish</Text><Text style={s.meta}>HTML opens offline. ZIP includes the web viewer, tour.json and eight JPEG tiles for each room. Upload the ZIP contents to your static web host to publish a link.</Text>
-          {exportMessage?<View style={s.row}><ActivityIndicator color={colors.accent}/><Text style={s.meta}>{exportMessage}</Text></View>:null}
-          <View style={s.row}><Btn label="Export offline HTML" primary disabled={busy||!tour.rooms.length||readyCount!==tour.rooms.length} onPress={()=>void runExport('html')}/><Btn label="Export web ZIP" disabled={busy||!tour.rooms.length||readyCount!==tour.rooms.length} onPress={()=>void runExport('zip')}/></View>
+          </React.Fragment>;})}
+          {!!floorRooms.length&&form!=='room'&&<Pressable accessibilityRole="button" style={t.dashed} onPress={()=>{setRoomId('');setPicker(false);setForm('room');setMenu(null);}}>
+            <Ionicons name="add" color={colors.accent} size={21}/><Text style={[t.accent,{flexShrink:1}]}>Add room to {floor?.name}</Text>
+          </Pressable>}
+          {form!=='floor'&&<PillButton variant="secondary" icon="add" label="Add floor" onPress={()=>{setMenu(null);setForm('floor');}}/>}
+          </> : <>
+          <Switcher plan={plan} change={setPlan}/>
+          {!plan&&floor&&<>
+            <RouteMap tour={tour} floorId={floor.id} scan={roomScan} current={focus?.id} select={chooseRoom}/>
+            <CheckPanel tour={tour} scan={roomScan} fix={editRoom}/>
+            {focus?<Connections tour={tour} room={focus} scan={roomScan} edit={editRoom} select={chooseRoom}/>:
+              <PillButton label="Add room" icon="add" onPress={()=>{switchSection('Rooms');setForm('room');}}/>}
+          </>}
+          </>}
+          </>}
+          {section==='Publish' && <>
+            <Text style={t.heading}>Review your tour</Text>
+            <CheckPanel tour={tour} scan={roomScan} fix={editRoom}/>
+            {tour.rooms.length===0&&<PillButton icon="add" label="Add room" onPress={()=>{switchSection('Rooms');setForm('room');}}/>}
+            {!!readyCount&&<PillButton label="Preview tour" icon="play" variant="secondary" onPress={preview} disabled={busy}/>}
+            <Text style={[t.heading,{marginTop:8}]}>Share your tour</Text>
+            {readyCount!==tour.rooms.length&&<Text style={t.muted}>Add all missing scans to enable export.</Text>}
+            {(['html','zip'] as const).map(fmt=>(
+              <View style={t.panel} key={fmt}>
+                <View style={t.row}><Ionicons size={23} name={fmt==='html'?'download-outline':'globe-outline'} color={colors.accent}/>
+                  <Text style={t.title}>{fmt==='html'?'Offline file':'Website package'}</Text></View>
+                <Text style={t.muted}>{fmt==='html'?'Save one file that opens in a browser, even offline.':'Extract the ZIP and upload its contents together to your web host.'}</Text>
+                <PillButton label={fmt==='html'?'Export offline HTML':'Export web ZIP'} trailingArrow variant={fmt==='html'?'primary':'secondary'} disabled={busy||!readyCount||readyCount!==tour.rooms.length} onPress={()=>void runExport(fmt)}/>
+              </View>
+            ))}
+            {!!exportMessage&&<Text accessibilityLiveRegion="polite" style={t.accent}>{exportMessage}</Text>}
+          </>}
         </>}
       </ScrollView>:null}
     </View>
@@ -245,7 +340,7 @@ const s=StyleSheet.create({
   input:{color:colors.textPrimary,backgroundColor:colors.canvas,borderWidth:1,borderColor:colors.borderStrong,borderRadius:8,padding:10,fontSize:15},
   listItem:{flexDirection:'row',gap:12,alignItems:'center',paddingVertical:10,paddingHorizontal:8,borderBottomWidth:1,borderBottomColor:colors.borderStrong,borderRadius:8},
   selected:{backgroundColor:colors.accentTint,borderColor:colors.accent,borderWidth:1},icon:{width:58,height:54,alignItems:'center',justifyContent:'center',backgroundColor:colors.panel,borderRadius:10},
-  thumb:{width:82,height:52,borderRadius:8,backgroundColor:colors.elevated},itemTitle:{fontSize:16,color:colors.textPrimary,fontWeight:'600'},
+  thumb:{width:62,height:50,borderRadius:8,backgroundColor:colors.elevated},itemTitle:{fontSize:16,color:colors.textPrimary,fontWeight:'600'},
   chips:{gap:8,paddingVertical:4,alignItems:'center'},chip:{borderRadius:11,paddingHorizontal:12,paddingVertical:10,backgroundColor:colors.panel,borderWidth:1,borderColor:colors.borderStrong},chipOn:{backgroundColor:colors.accent},
   roomStrip:{width:104,padding:5,gap:4,borderRadius:10,backgroundColor:colors.panel,borderWidth:1,borderColor:colors.borderStrong},stripImage:{width:92,height:50,borderRadius:6},
 });

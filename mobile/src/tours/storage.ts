@@ -1,3 +1,4 @@
+import { applyPlan } from './planDraft';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { eligibleScan, type Tour } from './model';
 import type { SavedPanoramaItem } from '../types';
@@ -45,4 +46,13 @@ export function reconcileTourScans(scans: SavedPanoramaItem[], draftId?: string 
     });
     return changed?{...t,updatedAt:Date.now(),rooms}:t;
   }));
+}
+
+export function saveFloorPlan(draft: Tour, floorId: string): Promise<Tour[]> {
+  return transact(tours => {
+    const current = tours.find(t => t.id === draft.id);
+    if (!current) throw new Error('The property could not be found.');
+    const next = applyPlan(current, draft, floorId);
+    return [next, ...tours.filter(t => t.id !== draft.id)];
+  });
 }

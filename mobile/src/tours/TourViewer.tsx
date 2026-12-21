@@ -8,8 +8,8 @@ import { getViewerPreviewUri } from '../services/viewerPreview';
 import type { SavedPanoramaItem } from '../types';
 import { angle, type Hotspot, type Room, type ViewAngle } from './model';
 
-export function TourViewer({room, scan, editing, placing, onPlace, onOpening, onHotspot}: {
-  room: Room; scan?: SavedPanoramaItem; editing: boolean; placing: boolean;
+export function TourViewer({room, scan, editing, placing, idle, onPlace, onOpening, onHotspot}: {
+  room: Room; scan?: SavedPanoramaItem; editing: boolean; placing: boolean; idle?: boolean;
   onPlace: (a: ViewAngle) => void; onOpening: (a: ViewAngle) => void; onHotspot: (h: Hotspot) => void;
 }) {
   const ref = useRef<WebView<object>>(null);
@@ -91,17 +91,20 @@ export function TourViewer({room, scan, editing, placing, onPlace, onOpening, on
       onError={() => setError('Unable to open the viewer.')} onRenderProcessGone={() => {setReady(false);setError('The phone closed the viewer. Retry.');}}/> : null}
     {!ready && !error && scan ? <View style={st.status}><ActivityIndicator color={colors.accent}/><Text style={st.text}>Loading room…</Text></View> : null}
     {error || !scan ? <View style={st.status}><Text style={st.text}>{error || 'Room has no saved 360° scan.'}</Text><Pressable onPress={() => {setHtml('');setError('');setReady(false);setPlanet(false);setRetry(n=>n+1);}}><Text style={st.action}>Retry</Text></Pressable></View> : null}
-    {ready ? <View style={st.controls}>
-      <Pressable onPress={() => {setPlanet(!planet);send('window.__setTinyPlanet(' + !planet + ')');}}><Text style={st.action}>{planet?'Sphere':'Tiny planet'}</Text></Pressable>
-      <Pressable onPress={() => {setPlanet(false);send('window.__tourSetView(' + JSON.stringify(room.opening) + ')');}}><Text style={st.action}>Reset</Text></Pressable>
-      {editing && !planet ? <Pressable onPress={() => send('window.__tourGetView()')}><Text style={st.action}>Set opening view</Text></Pressable>:null}
+    {ready && editing && idle ? <Pressable accessibilityRole="button" style={st.start} onPress={()=>send('window.__tourGetView()')}>
+      <Text style={st.action}>Set start view</Text>
+    </Pressable>:null}
+    {ready && !editing ? <View style={st.controls}>
+      <Pressable accessibilityRole="button" hitSlop={8} onPress={() => {setPlanet(!planet);send('window.__setTinyPlanet(' + !planet + ')');}}><Text style={st.action}>{planet?'Sphere':'Tiny planet'}</Text></Pressable>
+      <Pressable accessibilityRole="button" hitSlop={8} onPress={() => {setPlanet(false);send('window.__tourSetView(' + JSON.stringify(room.opening) + ')');}}><Text style={st.action}>Reset</Text></Pressable>
     </View>:null}
   </View>;
 }
 const st = StyleSheet.create({
-  root:{flex:1,minHeight:240,backgroundColor:'#071f17',overflow:'hidden'},
+  root:{flex:1,minHeight:140,backgroundColor:'#071f17',overflow:'hidden'},
   web:{flex:1,backgroundColor:'#071f17'},
   status:{...StyleSheet.absoluteFill,alignItems:'center',justifyContent:'center',padding:24,gap:12,backgroundColor:colors.canvas},
-  controls:{position:'absolute',bottom:10,left:10,right:10,flexDirection:'row',justifyContent:'space-evenly',backgroundColor:colors.hudGlassStrong,padding:12,borderRadius:12},
+  start:{position:'absolute',bottom:14,right:14,minHeight:46,paddingHorizontal:18,borderRadius:24,justifyContent:'center',backgroundColor:colors.hudGlassStrong},
+  controls:{position:'absolute',bottom:10,left:10,right:10,flexDirection:'row',justifyContent:'space-evenly',backgroundColor:colors.hudGlassStrong,padding:12,borderRadius:18},
   text:{color:colors.textPrimary,textAlign:'center'},action:{color:colors.accent,fontWeight:'700'},
 });

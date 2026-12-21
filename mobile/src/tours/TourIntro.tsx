@@ -131,12 +131,22 @@ const LIVING: Icon = 'tv-outline';
 const DINING: Icon = 'restaurant-outline';
 const LANDING: Icon = 'footsteps-outline';
 const BED: Icon = 'bed-outline';
-const TYPES = ['Door', 'Stair', 'Info'];
+/** The tabs inside a property. */
+const SECTIONS = ['Rooms', 'Connect', 'Publish'];
+/** Arrow options, under More. */
+const ARROW = ['Door', 'Stairs', 'Note'];
 const DOOR_AT = { x: 0.51, y: 0.55 };
 const STAIRS_AT = { x: 0.8, y: 0.56 };
+/** Floor plan pins: Living Room's starts top right and is dragged left; Dining Room's is moved by tapping. */
+const LIVING_FROM = { x: 0.66, y: 0.3 };
+const LIVING_PIN = { x: 0.27, y: 0.3 };
+const DINING_FROM = { x: 0.3, y: 0.8 };
+const DINING_PIN = { x: 0.75, y: 0.32 };
+const needs = { note: 'Needs capture', warn: true };
 
 // One topic per manual page (TourManual.tsx `topics`), one step per instruction.
-// Every button and heading named here is the real one in ToursModal.tsx.
+// Every button and heading named here is the real one in ToursModal, PropertyList,
+// TourPanels, LinkEditor, PlanEditor and TourViewer.
 const TOPICS: Topic[] = [
   {
     title: 'Plan your first tour', part: STAND, subs: [
@@ -177,71 +187,71 @@ const TOPICS: Topic[] = [
       {
         text: 'On Home, tap Virtual tours. You can also open it from the Library.',
         say: 'I open Virtual tours from the Home screen.',
-        screen: { title: 'Home', tap: { i: 2 }, items: [row('New 360 capture', 'camera-outline'), row('Capture guide', 'book-outline'), row('Virtual tours', 'business-outline')] },
+        screen: { title: 'Home', tap: { i: 2 }, items: [btn('New capture', { main: true }), btn('Explore'), btn('Virtual tours', { main: true })] },
       },
       {
-        text: 'On Virtual tours, under Your properties, tap + Create property.',
-        say: 'Under Your properties, I tap + Create property.',
-        screen: { title: 'Virtual tours', tap: { i: 3 }, items: [label('Your properties'), row('Virtual tour user manual', 'book-outline'), row('How virtual tours work', 'play-circle-outline'), btn('+ Create property', { main: true })] },
+        text: 'On Virtual tours, under Your properties, tap Create property.',
+        say: 'Under Your properties, I tap Create property.',
+        screen: { title: 'Virtual tours', tap: { i: 2 }, items: [label('Your properties'), text('Build your first tour'), btn('Create property', { main: true, icon: 'add' }), row('Virtual tour user manual', 'book-outline'), row('How virtual tours work', 'play-circle-outline')] },
       },
       {
         text: 'Tap Property name and type a name you will recognise, such as Sky Garden Villa.',
         say: 'I type a name I’ll recognise: Sky Garden Villa.',
-        screen: { title: 'Virtual tours', tap: { i: 1 }, items: [btn('+ Create property', { main: true }), field('Property name', VILLA, { type: true }), label('Property type'), chips(['Villa', 'Hotel', 'Resort']), btn('Create tour', { main: true })] },
+        screen: { title: 'New property', tap: { i: 0 }, items: [field('Property name', VILLA, { type: true }), label('Property type'), chips(['Villa', 'Hotel', 'Resort']), text('We’ll add the ground floor.'), btn('Create tour', { main: true })] },
       },
       {
         text: 'Under Property type, tap Villa.',
         say: 'It’s a villa, so I tap Villa.',
-        screen: { title: 'Virtual tours', tap: { i: 3, p: 0 }, items: [btn('+ Create property', { main: true }), field('Property name', VILLA), label('Property type'), chips(['Villa', 'Hotel', 'Resort']), btn('Create tour', { main: true })] },
+        screen: { title: 'New property', tap: { i: 2, p: 0 }, items: [field('Property name', VILLA), label('Property type'), chips(['Villa', 'Hotel', 'Resort']), text('We’ll add the ground floor.'), btn('Create tour', { main: true })] },
       },
       {
         text: 'Tap Create tour.',
         say: 'Name and type are done, so I tap Create tour.',
-        screen: { title: 'Virtual tours', tap: { i: 4 }, items: [btn('+ Create property', { main: true }), field('Property name', VILLA), label('Property type'), chips(['Villa', 'Hotel', 'Resort'], 0), btn('Create tour', { main: true })] },
+        screen: { title: 'New property', tap: { i: 4 }, items: [field('Property name', VILLA), label('Property type'), chips(['Villa', 'Hotel', 'Resort'], 0), text('We’ll add the ground floor.'), btn('Create tour', { main: true })] },
       },
       {
-        text: 'Your property opens. Ground Floor is already added under Floors.',
+        text: 'Your property opens on the Rooms tab. Ground Floor is already added.',
         say: 'My property is ready, and Ground Floor is already there!',
-        screen: { title: VILLA, items: [text('Villa · 0/0 rooms ready'), btn('Preview tour'), label('Floors'), chips([GF], 0, true), done('Ground Floor added for you')] },
+        screen: { title: VILLA, items: [text('Villa · 1 floor · 0/0 captured'), chips(SECTIONS, 0), chips([GF], 0, true), btn('Add room', { main: true, icon: 'add', late: true }), done('Ground Floor added for you')] },
       },
     ],
   },
   {
     title: 'Add floors and rooms', part: STAND, subs: [
       {
-        text: 'On your property, under Floors, tap Ground Floor.',
+        text: 'In Rooms, tap the Ground Floor tab.',
         say: 'I start downstairs, so I tap Ground Floor.',
-        screen: { title: VILLA, tap: { i: 1, p: 0 }, items: [label('Floors'), chips([GF]), btn('+ Floor'), label(GF), btn('+ Room', { main: true })] },
+        screen: { title: VILLA, tap: { i: 1, p: 0 }, items: [chips(SECTIONS, 0), chips([GF]), text('Add your first room'), btn('Add room', { main: true, icon: 'add' })] },
       },
       {
-        text: 'Next to the Ground Floor heading, tap + Room.',
-        say: 'Now I tap + Room to add a room to this floor.',
-        screen: { title: VILLA, tap: { i: 4 }, items: [label('Floors'), chips([GF], 0), btn('+ Floor'), label(GF), btn('+ Room', { main: true }), field('Room name', '', { late: true })] },
+        text: 'Tap Add room.',
+        say: 'Now I tap Add room to put a room on this floor.',
+        screen: { title: VILLA, tap: { i: 2 }, items: [chips(SECTIONS, 0), chips([GF], 0), btn('Add room', { main: true, icon: 'add' }), field('Room name', '', { late: true })] },
       },
       {
         text: 'In Room name, type Living Room, then tap Save.',
         say: 'I type Living Room and tap Save.',
-        screen: { title: VILLA, tap: { i: 3 }, items: [label(GF), btn('+ Room', { main: true }), field('Room name', 'Living Room', { type: true }), btn('Save', { main: true }), row('Living Room', 'camera-outline', { note: 'Needs capture', warn: true, late: true })] },
+        screen: { title: VILLA, tap: { i: 2 }, items: [chips([GF], 0), field('Room name', 'Living Room', { type: true }), btn('Save', { main: true }), row('Living Room', 'camera-outline', { ...needs, late: true })] },
       },
       {
-        text: 'Tap + Room again, type Dining Room and tap Save.',
+        text: 'Tap Add room to Ground Floor, type Dining Room and tap Save.',
         say: 'Same again for the Dining Room.',
-        screen: { title: VILLA, tap: { i: 3 }, items: [label(GF), btn('+ Room', { main: true }), field('Room name', 'Dining Room', { type: true }), btn('Save', { main: true }), row('Living Room', 'camera-outline', { note: 'Needs capture', warn: true }), row('Dining Room', 'camera-outline', { note: 'Needs capture', warn: true, late: true })] },
+        screen: { title: VILLA, tap: { i: 3 }, items: [chips([GF], 0), row('Living Room', 'camera-outline', needs), field('Room name', 'Dining Room', { type: true }), btn('Save', { main: true }), row('Dining Room', 'camera-outline', { ...needs, late: true })] },
       },
       {
-        text: 'Under Floors, tap + Floor.',
-        say: 'Time for upstairs: I tap + Floor.',
-        screen: { title: VILLA, tap: { i: 2 }, items: [label('Floors'), chips([GF], 0), btn('+ Floor'), field('Floor name', FF, { late: true }), btn('Save', { main: true, late: true })] },
+        text: 'At the bottom of Rooms, tap Add floor.',
+        say: 'Time for upstairs: I tap Add floor.',
+        screen: { title: VILLA, tap: { i: 4 }, items: [chips([GF], 0), row('Living Room', 'camera-outline', needs), row('Dining Room', 'camera-outline', needs), btn('Add room to Ground Floor', { icon: 'add' }), btn('Add floor', { icon: 'add' }), field('Floor name', FF, { late: true }), btn('Save', { main: true, late: true })] },
       },
       {
         text: 'Floor name already says First Floor. Tap Save.',
         say: 'It’s already called First Floor, so I tap Save.',
-        screen: { title: VILLA, tap: { i: 4 }, items: [label('Floors'), chips([GF], 0), btn('+ Floor'), field('Floor name', FF), btn('Save', { main: true }), done('First Floor added')] },
+        screen: { title: VILLA, tap: { i: 2 }, items: [btn('Add floor', { icon: 'add' }), field('Floor name', FF), btn('Save', { main: true }), chips([GF, FF], 1, true), done('First Floor added')] },
       },
       {
-        text: 'Under Floors, tap First Floor, then add Landing and Bedroom with + Room.',
+        text: 'On the First Floor tab, tap Add room for Landing, then again for Bedroom.',
         say: 'On First Floor I add Landing and Bedroom.',
-        screen: { title: VILLA, tap: { i: 1, p: 1 }, items: [label('Floors'), chips([GF, FF]), label(FF), btn('+ Room', { main: true }), row('Landing', 'camera-outline', { note: 'Needs capture', warn: true, late: true }), row('Bedroom', 'camera-outline', { note: 'Needs capture', warn: true, late: true })] },
+        screen: { title: VILLA, tap: { i: 1 }, items: [chips([GF, FF], 1), btn('Add room', { main: true, icon: 'add' }), row('Landing', 'camera-outline', { ...needs, late: true }), row('Bedroom', 'camera-outline', { ...needs, late: true })] },
       },
       {
         text: 'Room on the wrong floor? Tap the room, then tap the right floor under Move room to floor.',
@@ -258,14 +268,14 @@ const TOPICS: Topic[] = [
         screen: { title: 'Before you scan', items: [pano({ h: 70 }), row('Private items put away', 'eye-off-outline', { late: true }), row('Mirrors and glare checked', 'sunny-outline', { late: true })] },
       },
       {
-        text: 'On your property, tap Living Room in the room list.',
+        text: 'In Rooms, tap Living Room to open its panel.',
         say: 'Then I tap Living Room in the room list.',
-        screen: { title: VILLA, tap: { i: 1 }, items: [label(GF), row('Living Room', 'camera-outline', { note: 'Needs capture', warn: true }), row('Dining Room', 'camera-outline', { note: 'Needs capture', warn: true })] },
+        screen: { title: VILLA, tap: { i: 1 }, items: [chips([GF], 0), row('Living Room', 'camera-outline', needs), row('Dining Room', 'camera-outline', needs)] },
       },
       {
         text: 'In the room panel, tap Capture room.',
         say: 'In the room panel I tap Capture room.',
-        screen: { title: VILLA, tap: { i: 2 }, items: [row('Living Room', 'camera-outline', { on: true, note: 'Needs capture', warn: true }), text('Capture or select a saved 360°'), btn('Capture room', { main: true, icon: 'camera-outline' }), btn('Choose from Library')] },
+        screen: { title: VILLA, tap: { i: 2 }, items: [row('Living Room', 'camera-outline', { ...needs, on: true }), text('Capture or select a saved 360°'), btn('Capture room', { main: true, icon: 'camera-outline' }), btn('Choose from Library')] },
       },
       {
         text: 'When the phone asks to use the camera, allow it.',
@@ -290,21 +300,21 @@ const TOPICS: Topic[] = [
       {
         text: 'Wait for stitching to finish before you capture the next room.',
         say: 'I wait for stitching before I start the next room.',
-        screen: { title: VILLA, items: [row('Living Room', 'sync-outline', { on: true, note: 'Stitching…' }), pano({ h: 70, late: true }), done('Full 360° attached')] },
+        screen: { title: VILLA, items: [row('Living Room', 'sync-outline', { on: true, note: 'Capture pending' }), pano({ h: 70, late: true }), done('Full 360° attached')] },
       },
     ],
   },
   {
     title: 'Attach a saved scan', part: STAND, subs: [
       {
-        text: 'On your property, tap a room marked Needs capture or Scan missing.',
+        text: 'In Rooms, tap a room marked Needs capture or Scan missing.',
         say: 'This room has no scan yet, so I tap it.',
-        screen: { title: VILLA, tap: { i: 2 }, items: [label(GF), row('Living Room', 'thumb', { note: 'Full 360°' }), row('Dining Room', 'camera-outline', { note: 'Needs capture', warn: true })] },
+        screen: { title: VILLA, tap: { i: 2 }, items: [chips([GF], 0), row('Living Room', 'thumb', { note: 'Captured' }), row('Dining Room', 'camera-outline', needs)] },
       },
       {
         text: 'In the room panel, tap Choose from Library.',
         say: 'I scanned it before, so I tap Choose from Library.',
-        screen: { title: VILLA, tap: { i: 3 }, items: [row('Dining Room', 'camera-outline', { on: true, note: 'Needs capture', warn: true }), text('Capture or select a saved 360°'), btn('Capture room', { main: true }), btn('Choose from Library')] },
+        screen: { title: VILLA, tap: { i: 3 }, items: [row('Dining Room', 'camera-outline', { ...needs, on: true }), text('Capture or select a saved 360°'), btn('Capture room', { main: true }), btn('Choose from Library')] },
       },
       {
         text: 'In the list that opens, tap the full 360° scan that matches the room.',
@@ -314,7 +324,7 @@ const TOPICS: Topic[] = [
       {
         text: 'Check that the room panel now says Full 360° attached.',
         say: 'There it is: Full 360° attached!',
-        screen: { title: VILLA, items: [row('Dining Room', 'thumb', { on: true, note: 'Full 360°' }), pano({ h: 70, late: true }), done('Full 360° attached')] },
+        screen: { title: VILLA, items: [row('Dining Room', 'thumb', { on: true, note: 'Captured' }), pano({ h: 70, late: true }), done('Full 360° attached')] },
       },
       {
         text: 'If the list says No full 360° scans, capture and stitch the room first. Partial scans can’t be used.',
@@ -322,155 +332,155 @@ const TOPICS: Topic[] = [
         screen: { title: VILLA, tap: { i: 0 }, items: [btn('Choose from Library'), text('No full 360° scans. Capture and stitch a room first.', true)] },
       },
       {
-        text: 'Repeat for each room, then check the count at the top, such as 4/4 rooms ready.',
-        say: 'Then the other rooms, until every room is ready.',
-        screen: { title: VILLA, items: [text('Villa · 2 floors · 4/4 rooms ready'), row('Living Room', 'thumb'), row('Dining Room', 'thumb'), row('Landing', 'thumb'), row('Bedroom', 'thumb'), done('4/4 rooms ready')] },
+        text: 'Repeat for each room, then check the count under the property name, such as 4/4 captured.',
+        say: 'Then the other rooms, until every room is captured.',
+        screen: { title: VILLA, items: [text('Villa · 2 floors · 4/4 captured'), row('Living Room', 'thumb'), row('Dining Room', 'thumb'), row('Landing', 'thumb'), row('Bedroom', 'thumb'), done('4/4 captured')] },
       },
     ],
   },
   {
-    title: 'Link rooms with doors', part: STAND, subs: [
+    title: 'Link two rooms', part: STAND, subs: [
       {
-        text: 'On your property, tap Living Room, then tap Navigation hotspots.',
-        say: 'In Living Room, I tap Navigation hotspots.',
-        screen: { title: VILLA, tap: { i: 2 }, items: [row('Living Room', 'thumb', { on: true, note: 'Full 360°' }), text('Full 360° attached'), btn('Navigation hotspots', { main: true }), btn('Set as start')] },
+        text: 'In Rooms, tap Living Room, then tap Add navigation.',
+        say: 'In Living Room, I tap Add navigation.',
+        screen: { title: VILLA, tap: { i: 2 }, items: [row('Living Room', 'thumb', { on: true, note: 'Captured' }), text('Full 360° attached'), btn('Add navigation', { main: true }), btn('Set as start')] },
       },
       {
-        text: 'Drag the panorama until the doorway to Dining Room is in view.',
+        text: 'Drag the picture until the doorway to Dining Room is in view.',
         say: 'I drag the view round until I face the doorway.',
-        screen: { title: 'Navigation hotspots', tap: { i: 0, x: 0.78, y: 0.5, drag: -46 }, items: [pano({ h: 96, door: true }), btn('+ Place hotspot', { main: true })] },
+        screen: { title: 'Add navigation', tap: { i: 1, x: 0.78, y: 0.5, drag: -46 }, items: [text('Living Room · Ground Floor'), pano({ h: 96, door: true }), text('Tap a doorway to add an arrow.')] },
       },
       {
-        text: 'Tap + Place hotspot.',
-        say: 'Now I tap + Place hotspot.',
-        screen: { title: 'Navigation hotspots', tap: { i: 1 }, items: [pano({ h: 96, door: true }), btn('+ Place hotspot', { main: true }), text('Tap the doorway or point in the panorama.', true)] },
-      },
-      {
-        text: 'Tap the doorway in the panorama.',
+        text: 'Tap the doorway in the picture.',
         say: 'Then I tap right on the doorway.',
-        screen: { title: 'Navigation hotspots', tap: { i: 0, ...DOOR_AT }, items: [pano({ h: 96, door: true, marks: [{ ...DOOR_AT, icon: 'add', late: true }] }), btn('Cancel placement'), text('Tap the doorway or point in the panorama.')] },
+        screen: { title: 'Add navigation', tap: { i: 1, ...DOOR_AT }, items: [text('Living Room · Ground Floor'), pano({ h: 96, door: true, marks: [{ ...DOOR_AT, icon: 'arrow-up', late: true }] }), label('Where does it go?', true)] },
       },
       {
-        text: 'In the hotspot panel, tap Door.',
-        say: 'It’s a doorway, so I tap Door.',
-        screen: { title: 'Navigation hotspots', tap: { i: 1, p: 0 }, items: [pano({ h: 64, door: true, marks: [{ ...DOOR_AT, icon: 'add' }] }), chips(TYPES)] },
-      },
-      {
-        text: 'Under Destination room, tap Dining Room.',
+        text: 'Under Where does it go?, tap Dining Room.',
         say: 'This door leads to the Dining Room.',
-        screen: { title: 'Navigation hotspots', tap: { i: 2 }, items: [chips(TYPES, 0), label('Destination room'), row('Dining Room · Ground Floor', DINING), row('Landing · First Floor', LANDING)] },
+        screen: { title: 'Add navigation', tap: { i: 2 }, items: [pano({ h: 64, door: true, marks: [{ ...DOOR_AT, icon: 'arrow-up' }] }), label('Where does it go?'), row('Dining Room', 'home-outline', { note: GF }), row('Landing', 'layers-outline', { note: FF })] },
       },
       {
-        text: 'Check the Label, then tap Save.',
-        say: 'The label looks right, so I tap Save.',
-        screen: { title: 'Navigation hotspots', tap: { i: 1 }, items: [field('Label', 'Dining Room'), btn('Save', { main: true }), done('Door to Dining Room saved')] },
+        text: 'The room’s name becomes the arrow’s label. Tap Save arrow.',
+        say: 'The label says Dining Room, so I tap Save arrow.',
+        screen: { title: 'Add navigation', tap: { i: 2 }, items: [label('Where does it go?'), row('Dining Room', 'home-outline', { on: true, note: GF }), btn('Save arrow', { main: true, icon: 'checkmark' }), done('Arrow saved')] },
       },
       {
-        text: 'Open Dining Room and add a Door back to Living Room. Each hotspot works in one direction only.',
-        say: 'Each door works one way, so I add one back.',
-        screen: { title: 'Navigation hotspots', id: 'dining', tap: { i: 1, ...DOOR_AT }, items: [text('Ground Floor · Dining Room'), pano({ h: 96, door: true, marks: [{ ...DOOR_AT, icon: 'enter-outline', late: true }] }), done('Door to Living Room saved')] },
+        text: 'To change an arrow later, tap it, then tap More to rename, move or delete it.',
+        say: 'Need to change it? I tap the arrow, then More.',
+        screen: { title: 'Add navigation', tap: { i: 1 }, items: [label('Where does it go?'), btn('More'), label('Arrow options', true), field('Arrow label', 'Dining Room', { late: true }), chips(['Move', 'Delete'], undefined, true)] },
+      },
+      {
+        text: 'Open Dining Room’s Add navigation and tap its doorway to Living Room.',
+        say: 'Each arrow works one way, so I add one back.',
+        screen: { title: 'Add navigation', id: 'dining', tap: { i: 1, ...DOOR_AT }, items: [text('Dining Room · Ground Floor'), pano({ h: 96, door: true, marks: [{ ...DOOR_AT, icon: 'arrow-up', late: true }] }), label('Where does it go?', true)] },
+      },
+      {
+        text: 'Tap Living Room, then tap Save arrow. Now guests can get back.',
+        say: 'Back to the Living Room. Save arrow!',
+        screen: { title: 'Add navigation', tap: { i: 2 }, items: [label('Where does it go?'), row('Living Room', 'home-outline', { on: true, note: GF }), btn('Save arrow', { main: true, icon: 'checkmark' }), done('Arrow back saved')] },
       },
     ],
   },
   {
     title: 'Add stairs and notes', part: STAND, subs: [
       {
-        text: 'In Living Room, open Navigation hotspots and tap + Place hotspot.',
-        say: 'Back in Living Room, I tap + Place hotspot.',
-        screen: { title: 'Navigation hotspots', tap: { i: 1 }, items: [pano({ h: 96, stairs: true }), btn('+ Place hotspot', { main: true })] },
+        text: 'In Rooms, tap Living Room, then tap Add navigation.',
+        say: 'Back in Living Room, I tap Add navigation.',
+        screen: { title: VILLA, tap: { i: 1 }, items: [row('Living Room', 'thumb', { on: true, note: '1 hotspot' }), btn('Add navigation', { main: true }), btn('Set as start')] },
       },
       {
-        text: 'Tap the stairs in the panorama.',
+        text: 'Tap the stairs in the picture.',
         say: 'I tap right on the stairs.',
-        screen: { title: 'Navigation hotspots', tap: { i: 0, ...STAIRS_AT }, items: [pano({ h: 96, stairs: true, marks: [{ ...STAIRS_AT, icon: 'add', late: true }] }), text('Tap the doorway or point in the panorama.')] },
+        screen: { title: 'Add navigation', tap: { i: 1, ...STAIRS_AT }, items: [text('Living Room · Ground Floor'), pano({ h: 96, stairs: true, marks: [{ ...STAIRS_AT, icon: 'arrow-up', late: true }] }), label('Where does it go?', true)] },
       },
       {
-        text: 'In the hotspot panel, tap Stair.',
-        say: 'These are stairs, so I tap Stair.',
-        screen: { title: 'Navigation hotspots', tap: { i: 1, p: 1 }, items: [pano({ h: 64, stairs: true, marks: [{ ...STAIRS_AT, icon: 'add' }] }), chips(TYPES)] },
-      },
-      {
-        text: 'Under Destination room, tap Landing · First Floor.',
+        text: 'Under Where does it go?, tap Landing on First Floor.',
         say: 'They go up to the Landing on First Floor.',
-        screen: { title: 'Navigation hotspots', tap: { i: 3 }, items: [chips(TYPES, 1), label('Destination room'), row('Dining Room · Ground Floor', DINING), row('Landing · First Floor', LANDING)] },
+        screen: { title: 'Add navigation', tap: { i: 3 }, items: [pano({ h: 64, stairs: true, marks: [{ ...STAIRS_AT, icon: 'arrow-up' }] }), label('Where does it go?'), row('Dining Room', 'home-outline', { note: GF }), row('Landing', 'layers-outline', { note: FF })] },
       },
       {
-        text: 'In Label, type Up to Landing, then tap Save.',
-        say: 'I call it Up to Landing and tap Save.',
-        screen: { title: 'Navigation hotspots', tap: { i: 1 }, items: [field('Label', 'Up to Landing', { type: true }), btn('Save', { main: true }), done('Stair to Landing saved')] },
+        text: 'The app picks Stairs for you. Tap Save arrow.',
+        say: 'Stairs is picked for me, so I tap Save arrow.',
+        screen: { title: 'Add navigation', tap: { i: 2 }, items: [label('Where does it go?'), row('Landing', 'layers-outline', { on: true, note: 'Stairs' }), btn('Save arrow', { main: true, icon: 'checkmark' }), done('Stairs arrow saved')] },
       },
       {
-        text: 'Open Landing and add a Stair back to Living Room the same way.',
-        say: 'Then a Stair from the Landing back down.',
-        screen: { title: 'Navigation hotspots', id: 'landing', tap: { i: 1, ...STAIRS_AT }, items: [text('First Floor · Landing'), pano({ h: 96, stairs: true, marks: [{ ...STAIRS_AT, icon: 'swap-vertical', late: true }] }), done('Stair to Living Room saved')] },
+        text: 'Open Landing’s Add navigation and add an arrow back down to Living Room.',
+        say: 'Then an arrow from the Landing back down.',
+        screen: { title: 'Add navigation', id: 'landing', tap: { i: 1, ...STAIRS_AT }, items: [text('Landing · First Floor'), pano({ h: 96, stairs: true, marks: [{ ...STAIRS_AT, icon: 'swap-vertical', late: true }] }), done('Arrow back saved')] },
       },
       {
-        text: 'For a note, tap + Place hotspot, tap the spot, then tap Info.',
-        say: 'Now a note. I place a hotspot and tap Info.',
-        screen: { title: 'Navigation hotspots', tap: { i: 1, p: 2 }, items: [pano({ h: 64, marks: [{ x: 0.19, y: 0.4, icon: 'add' }] }), chips(TYPES)] },
+        text: 'For a note, tap a spot in the picture, then tap More.',
+        say: 'Now a note. I tap a spot, then More.',
+        screen: { title: 'Add navigation', tap: { i: 2 }, items: [pano({ h: 64, marks: [{ x: 0.19, y: 0.4, icon: 'add' }] }), label('Where does it go?'), btn('More'), chips(ARROW, undefined, true)] },
       },
       {
-        text: 'Fill in Information and Label, then tap Save. Guests tap the note to read it.',
+        text: 'Under Arrow options, tap Note.',
+        say: 'It’s a note, not a door, so I tap Note.',
+        screen: { title: 'Add navigation', tap: { i: 1, p: 2 }, items: [label('Arrow options'), chips(ARROW), label('Add a note', true), field('Title', '', { late: true })] },
+      },
+      {
+        text: 'Type a Title and Message, then tap Save note. Guests tap the note to read it.',
         say: '“Sea view from this window.” Save! Guests tap it to read.',
-        screen: { title: 'Navigation hotspots', tap: { i: 2 }, items: [field('Information', 'Sea view from this window', { type: true }), field('Label', 'Sea view', { type: true }), btn('Save', { main: true }), done('Info note saved')] },
+        screen: { title: 'Add navigation', tap: { i: 3 }, items: [label('Add a note'), field('Title', 'Sea view', { type: true }), field('Message', 'Sea view from this window', { type: true }), btn('Save note', { main: true, icon: 'checkmark' }), done('Note saved')] },
       },
     ],
   },
   {
     title: 'Set up the floor plan', part: STAND, subs: [
       {
-        text: 'On your property, under Floors, tap Ground Floor.',
-        say: 'I place the downstairs rooms first.',
-        screen: { title: VILLA, tap: { i: 1, p: 0 }, items: [label('Floors'), chips([GF, FF]), label('Interactive floor plan'), text('Import a floor plan or use the grid.')] },
+        text: 'On your property, tap Connect.',
+        say: 'For the map, I open the Connect tab.',
+        screen: { title: VILLA, tap: { i: 0, p: 1 }, items: [chips(SECTIONS, 0), chips([GF, FF], 0, true), chips(['Route map', 'Floor plan'], 0, true)] },
       },
       {
-        text: 'Under Interactive floor plan, use the grid, or tap Import floor plan image and pick a picture.',
-        say: 'I import a picture of my plan. The grid works too.',
-        screen: { title: VILLA, tap: { i: 1 }, items: [label('Interactive floor plan'), btn('Import floor plan image'), plan([], true)] },
+        text: 'With the Ground Floor tab selected, tap Floor plan.',
+        say: 'Ground Floor first. I tap Floor plan.',
+        screen: { title: VILLA, tap: { i: 2, p: 1 }, items: [chips(SECTIONS, 1), chips([GF, FF], 0), chips(['Route map', 'Floor plan'], 0), plan([LIVING_FROM, DINING_FROM], true)] },
       },
       {
-        text: 'In the room list, tap Living Room.',
-        say: 'First I tap Living Room in the room list.',
-        screen: { title: VILLA, tap: { i: 0 }, items: [row('Living Room', 'thumb'), row('Dining Room', 'thumb'), plan([])] },
+        text: 'To use your own picture, tap the three dots, then tap Add a picture.',
+        say: 'I add a picture of my real floor plan.',
+        screen: { title: 'Floor plan', tap: { i: 1 }, items: [text('Ground Floor · 2 rooms'), btn('Add a picture', { icon: 'image-outline' }), btn('Arrange rooms in rows', { icon: 'grid-outline' }), plan([LIVING_FROM, DINING_FROM], true)] },
       },
       {
-        text: 'Tap where Living Room is on the plan. Its pin moves there.',
-        say: 'Then I tap its spot on the plan. Pin!',
-        screen: { title: VILLA, tap: { i: 2, x: 0.27, y: 0.35 }, items: [row('Living Room', 'thumb', { on: true }), row('Dining Room', 'thumb'), plan([{ x: 0.27, y: 0.35, late: true }])] },
+        text: 'Drag Living Room’s pin to the spot where you took its photo.',
+        say: 'I drag the Living Room pin to where I stood.',
+        screen: { title: 'Floor plan', tap: { i: 1, ...LIVING_FROM, drag: -46 }, items: [text('Drag a pin to move it.'), plan([LIVING_FROM, DINING_FROM]), btn('Undo', { icon: 'arrow-undo-outline' }), btn('Save floor plan', { main: true, icon: 'checkmark' })] },
       },
       {
-        text: 'Tap Dining Room in the list, then tap its spot on the plan.',
-        say: 'Same for the Dining Room: select it, then tap.',
-        screen: { title: VILLA, tap: { i: 2, x: 0.75, y: 0.32 }, items: [row('Living Room', 'thumb'), row('Dining Room', 'thumb', { on: true }), plan([{ x: 0.27, y: 0.35 }, { x: 0.75, y: 0.32, late: true }])] },
+        text: 'Or tap a pin, then tap its new spot. Move Dining Room this way.',
+        say: 'Or I tap the Dining Room pin, then its spot.',
+        screen: { title: 'Floor plan', tap: { i: 1, ...DINING_PIN }, items: [text('You can also tap a pin, then tap its new spot.'), plan([LIVING_PIN, { ...DINING_PIN, late: true }]), btn('Undo', { icon: 'arrow-undo-outline' }), btn('Save floor plan', { main: true, icon: 'checkmark' })] },
       },
       {
-        text: 'Under Floors, tap First Floor and place Landing and Bedroom the same way.',
-        say: 'Upstairs next: Landing and Bedroom on First Floor.',
-        screen: { title: VILLA, tap: { i: 1, p: 1 }, items: [label('Floors'), chips([GF, FF]), plan([{ x: 0.3, y: 0.7, late: true }, { x: 0.74, y: 0.68, late: true }])] },
+        text: 'Moved the wrong pin? Tap Undo to reverse the move.',
+        say: 'Oops? Undo puts the pin back.',
+        screen: { title: 'Floor plan', tap: { i: 1 }, items: [plan([LIVING_PIN, DINING_PIN]), btn('Undo', { icon: 'arrow-undo-outline' }), btn('Save floor plan', { main: true, icon: 'checkmark' }), done('Move undone')] },
       },
       {
-        text: 'To use a different picture, tap Replace floor plan.',
-        say: 'Need a new picture? I tap Replace floor plan.',
-        screen: { title: VILLA, tap: { i: 1 }, items: [label('Interactive floor plan'), btn('Replace floor plan'), plan([{ x: 0.27, y: 0.35 }, { x: 0.75, y: 0.32 }])] },
+        text: 'Tap Save floor plan, then go back and do the next floor.',
+        say: 'Saved! Then I go back and do First Floor.',
+        screen: { title: 'Floor plan', tap: { i: 2 }, items: [plan([LIVING_PIN, DINING_PIN]), btn('Undo', { icon: 'arrow-undo-outline' }), btn('Save floor plan', { main: true, icon: 'checkmark' }), done('Floor plan saved')] },
       },
     ],
   },
   {
     title: 'Preview the guest route', part: STAND, subs: [
       {
-        text: 'On your property, tap Living Room, then tap Set as start.',
+        text: 'In Rooms, tap Living Room, then tap Set as start.',
         say: 'Guests begin in the Living Room: Set as start.',
-        screen: { title: VILLA, tap: { i: 2 }, items: [row('Living Room', 'thumb', { on: true }), btn('Navigation hotspots', { main: true }), btn('Set as start'), done('Living Room · Start')] },
+        screen: { title: VILLA, tap: { i: 2 }, items: [row('Living Room', 'thumb', { on: true }), btn('Add navigation', { main: true }), btn('Set as start'), done('Living Room is the START')] },
       },
       {
-        text: 'In Navigation hotspots, face the doorway and tap Set opening view. It shows in Sphere mode.',
-        say: 'I face the doorway and tap Set opening view.',
-        screen: { title: 'Navigation hotspots', tap: { i: 1 }, items: [pano({ h: 96, door: true }), btn('Set opening view'), done('Opening view saved')] },
+        text: 'Tap Add navigation, face the way guests should look, then tap Set start view.',
+        say: 'I face the doorway and tap Set start view.',
+        screen: { title: 'Add navigation', tap: { i: 1 }, items: [pano({ h: 96, door: true }), btn('Set start view'), done('Start view saved')] },
       },
       {
-        text: 'Go back to your property and tap Preview tour.',
-        say: 'I go back and tap Preview tour.',
-        screen: { title: VILLA, tap: { i: 1 }, items: [text('Villa · 2 floors · 4/4 rooms ready'), btn('Preview tour', { main: true }), btn('Rename property')] },
+        text: 'Go back to your property and tap the play button at the top.',
+        say: 'I go back and tap play to preview.',
+        screen: { title: VILLA, tap: { i: 1 }, items: [text('Villa · 2 floors · 4/4 captured'), btn('Preview tour', { main: true, icon: 'play' }), chips(SECTIONS, 0)] },
       },
       {
         text: 'Drag to look around the room.',
@@ -478,38 +488,48 @@ const TOPICS: Topic[] = [
         screen: { title: VILLA, id: 'preview', tap: { i: 0, x: 0.78, y: 0.5, drag: -46 }, items: [pano({ h: 110, door: true })] },
       },
       {
-        text: 'Tap the door hotspot to walk into Dining Room, then come back the same way.',
-        say: 'I tap the door to walk through, then come back.',
-        screen: { title: VILLA, id: 'preview', tap: { i: 0, ...DOOR_AT }, items: [pano({ h: 110, door: true, marks: [{ ...DOOR_AT, icon: 'enter-outline' }] }), done('Now in Dining Room')] },
+        text: 'Tap the door arrow to walk into Dining Room, then come back the same way.',
+        say: 'I tap the arrow to walk through, then come back.',
+        screen: { title: VILLA, id: 'preview', tap: { i: 0, ...DOOR_AT }, items: [pano({ h: 110, door: true, marks: [{ ...DOOR_AT, icon: 'arrow-up' }] }), done('Now in Dining Room')] },
       },
       {
-        text: 'Tap Floor plan, then use the floor tabs to switch floors.',
-        say: 'I open the floor plan and try both floors.',
-        screen: { title: VILLA, id: 'preview', tap: { i: 0 }, items: [btn('Floor plan'), chips([GF, FF], 0), plan([{ x: 0.27, y: 0.35 }, { x: 0.75, y: 0.32 }], true)] },
+        text: 'Tap Reset to return to the start view.',
+        say: 'Reset takes me back to the start view.',
+        screen: { title: VILLA, id: 'preview', tap: { i: 1, p: 1 }, items: [pano({ h: 110, door: true }), chips(['Tiny planet', 'Reset']), done('Back to the start view')] },
       },
       {
-        text: 'Tap each pin on the plan and check it opens the right room.',
+        text: 'Tap Map to see the route and change floors.',
+        say: 'I tap Map to see the whole route.',
+        screen: { title: VILLA, id: 'preview', tap: { i: 1 }, items: [text('Living Room · Ground Floor'), btn('Map', { main: true, icon: 'map-outline' }), label('Explore rooms', true), chips([GF, FF], 0, true), chips(['Route map', 'Floor plan'], 0, true)] },
+      },
+      {
+        text: 'On Floor plan, tap each pin and check it opens the right room.',
         say: 'Every pin opens the right room. All connected!',
-        screen: { title: VILLA, id: 'preview', tap: { i: 2, x: 0.75, y: 0.32 }, items: [btn('Hide floor plan'), chips([GF, FF], 0), plan([{ x: 0.27, y: 0.35 }, { x: 0.75, y: 0.32 }]), done('Opened Dining Room')] },
+        screen: { title: VILLA, id: 'preview', tap: { i: 2, ...DINING_PIN }, items: [label('Explore rooms'), chips(['Route map', 'Floor plan'], 1), plan([LIVING_PIN, DINING_PIN]), done('Opened Dining Room')] },
       },
     ],
   },
   {
     title: 'Export and share', part: STAND, subs: [
       {
-        text: 'On your property, check that every room is ready, such as 4/4 rooms ready.',
-        say: 'Every room has its full 360°. Ready to share!',
-        screen: { title: VILLA, items: [text('Villa · 2 floors · 4/4 rooms ready'), row('Living Room', 'thumb'), row('Dining Room', 'thumb'), row('Landing', 'thumb'), row('Bedroom', 'thumb'), done('All rooms ready')] },
+        text: 'On your property, tap Publish.',
+        say: 'Time to share, so I open the Publish tab.',
+        screen: { title: VILLA, tap: { i: 0, p: 2 }, items: [chips(SECTIONS, 0), label('Review your tour', true), row('Ready to share', 'checkmark-circle', { late: true })] },
       },
       {
-        text: 'Under Export & publish, tap Export offline HTML for one file that opens in any browser.',
+        text: 'Under Review your tour, check it says Ready to share.',
+        say: 'Every room is captured and reachable. Ready!',
+        screen: { title: VILLA, items: [chips(SECTIONS, 2), label('Review your tour'), row('Ready to share', 'checkmark-circle', { on: true }), text('4 of 4 rooms reachable from Living Room'), done('Every room has a full 360°')] },
+      },
+      {
+        text: 'Under Share your tour, tap Export offline HTML for one file that opens in any browser.',
         say: 'Export offline HTML makes one file for any browser.',
-        screen: { title: VILLA, tap: { i: 1 }, items: [label('Export & publish'), btn('Export offline HTML', { main: true }), btn('Export web ZIP'), done('HTML file ready to share')] },
+        screen: { title: VILLA, tap: { i: 2 }, items: [label('Share your tour'), text('Offline file'), btn('Export offline HTML', { main: true }), text('Website package'), btn('Export web ZIP'), done('HTML file ready to share')] },
       },
       {
         text: 'For a website, tap Export web ZIP instead.',
         say: 'For my website, I tap Export web ZIP.',
-        screen: { title: VILLA, tap: { i: 2 }, items: [label('Export & publish'), btn('Export offline HTML', { main: true }), btn('Export web ZIP'), done('ZIP ready to share')] },
+        screen: { title: VILLA, tap: { i: 4 }, items: [label('Share your tour'), text('Offline file'), btn('Export offline HTML', { main: true }), text('Website package'), btn('Export web ZIP'), done('ZIP ready to share')] },
       },
       {
         text: 'Extract the ZIP and upload everything to a static web host. Keep index.html and its folders together.',
@@ -524,12 +544,12 @@ const TOPICS: Topic[] = [
       {
         text: 'Open the export on another device and test it.',
         say: 'I open it on another phone. It works!',
-        screen: { title: 'Browser', tap: { i: 0, ...DOOR_AT }, items: [pano({ h: 110, door: true, marks: [{ ...DOOR_AT, icon: 'enter-outline' }] }), done('Tour works offline')] },
+        screen: { title: 'Browser', tap: { i: 0, ...DOOR_AT }, items: [pano({ h: 110, door: true, marks: [{ ...DOOR_AT, icon: 'arrow-up' }] }), done('Tour works offline')] },
       },
       {
         text: 'After you edit the tour, export a fresh copy.',
         say: 'Changed something? I export a fresh copy.',
-        screen: { title: VILLA, tap: { i: 1 }, items: [label('Export & publish'), btn('Export offline HTML', { main: true }), btn('Export web ZIP'), done('Fresh copy ready')] },
+        screen: { title: VILLA, tap: { i: 1 }, items: [label('Share your tour'), btn('Export offline HTML', { main: true }), btn('Export web ZIP'), done('Fresh copy ready')] },
       },
     ],
   },
@@ -658,6 +678,9 @@ function ItemView({ it, u, tap, typeAt, popAt }: { it: Item; u: Animated.Value; 
         {it.items.map((s, k) => <View key={s} style={[st.mChip, k === it.on && st.mChipOn]}>
           <Text style={[st.mChipText, k === it.on && { color: INK }]} numberOfLines={1}>{s}</Text>
         </View>)}
+        {tap && it.on !== undefined && it.on !== p ? <Animated.View style={[st.mChip, { position: 'absolute', left: it.on * (w + 4), width: w, opacity: lit }]}>
+          <Text style={st.mChipText} numberOfLines={1}>{it.items[it.on]}</Text>
+        </Animated.View> : null}
         {tap ? <Animated.View style={[st.mChip, st.mChipOn, { position: 'absolute', left: p * (w + 4), width: w, opacity: lit }]}>
           <Text style={[st.mChipText, { color: INK }]} numberOfLines={1}>{it.items[p]}</Text>
         </Animated.View> : null}
@@ -686,7 +709,8 @@ function ItemView({ it, u, tap, typeAt, popAt }: { it: Item; u: Animated.Value; 
           <Line x1={4} y1={h * 0.58} x2={w * 0.36} y2={h * 0.58} stroke={INK} strokeWidth={1.5} />
           <Line x1={w * 0.5} y1={h * 0.58} x2={w - 4} y2={h * 0.58} stroke={INK} strokeWidth={1.5} />
         </Svg>
-        {it.pins.map((pin, k) => <At key={`${pin.x}-${pin.y}`} x={pin.x * w - 6} y={pin.y * h - 6} style={pin.late ? popIn(u, popAt + k * 0.1) : undefined}>
+        {it.pins.map((pin, k) => <At key={`${pin.x}-${pin.y}`} x={pin.x * w - 6} y={pin.y * h - 6}
+          style={pin.late ? popIn(u, popAt + k * 0.1) : tap?.drag && pin.x === tap.x && pin.y === tap.y ? { transform: [{ translateX: map(u, [0.44, 0.72], [0, tap.drag]) }] } : undefined}>
           <View style={st.mPin} />
         </At>)}
       </View>;
