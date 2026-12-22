@@ -1285,3 +1285,38 @@ def blend(items: list[Warped], canvas_w: int, canvas_h: int, blend_strength: flo
                 a = alpha[..., None]
                 result = np.clip(result * (1 - a) + sharp * a + 0.5, 0, 255).astype(np.uint8)
     return result, result_mask, info
+
+
+def balance_wrap(pano: np.ndarray, cut: int = 0) -> dict:
+    """Level a sustained exposure jump across a vertical join, in place.
+
+    Estimate only the excess over the neighbouring horizontal gradient. Short-range
+    changes fade faster than broad lighting shifts. Never resample image geometry.
+    """
+    h, w = pano.shape[:2]
+    if w < 64 or h < 16:
+        return {"rows": 0}
+    cut %= w
+    def column(x):
+        return pano[:, x % w].astype(np.float32)
+    left, right = column(cut - 1), column(cut)
+    gradient = ((left - column(cut - 2)) + (column(cut + 1) - right)) * 0.5
+    jump = right - left
+    residual = jump - gradient
+    # Require a consistent signed luminance step across several rows. Do not
+    # flatten hard architectural edges or shift a continuous lighting ramp.
+    bias = cv2.GaussianBlur(np.clip(residual.mean(axis=1), -20, 20)[:, None],
+                            (1, 0), sigmaX=max(8., h / 256.))[:, 0]
+    weight = np.clip((np.abs(bias) - 1.5) / 3., 0., 1.)
+    edge_guard = np.clip((100. - np.abs(jump).max(axis=1)) / 40., 0., 1.)
+    weight *= edge_guard
+    if not weight.any():
+        return {"rows": 0}
+    step = np.clip(residual, -20, 20) * weight[:, None]
+    width = min(96, max(8, w // 64))
+    for i in range(width):
+        correction = cv2.GaussianBlur(step[:, None, :], (1, 0), sigmaX=0.35 + i * 0.55)[:, 0]
+        correction *= edge_guard[:, None] * 0.5 * (1. - i / width) ** 2
+        for x, sign in ((cut - 1 - i, 1), (cut + i, -1)):
+            pano[:, x % w] = np.clip(np.rint(column(x) + sign * correction), 0, 255)
+    return {"rows": int(np.count_nonzero(weight)), "width": width}

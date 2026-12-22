@@ -604,7 +604,18 @@ def stitch(image_paths: list[Path], hfovs: list[float], priors: list[poses.Prior
 
     with timer.stage("ai_encode"):
         output_path = Path(output_path)
-        if not cv2.imwrite(str(output_path), pano, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality]):
+        # The blender cut moves with the final yaw roll. The JPEG boundary
+        # remains at column zero and may have a separate exposure step.
+        joins = [0]
+        if min(shift % W, (-shift) % W) >= min(W // 32, 192):
+            joins.append(shift % W)
+        stats["output"]["wrap_balance"] = [
+            {"column": x, **compose.balance_wrap(pano, x)} for x in joins
+        ]
+        # Avoid independent 4:2:0 chroma averaging at opposite image edges.
+        params = [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality, cv2.IMWRITE_JPEG_SAMPLING_FACTOR,
+                  cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444]
+        if not cv2.imwrite(str(output_path), pano, params):
             raise RuntimeError("failed to write panorama")
 
     stats["engine"] = "ai_stitcher"
