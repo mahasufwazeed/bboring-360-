@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Image,
   KeyboardAvoidingView,
   Modal,
@@ -10,9 +11,11 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PillButton } from './ui';
-import { COMMUNITY_CATEGORIES, publishPanorama } from '../services/community';
+import { PlaceLookupError, placeFromLocation } from '../services/placeFromLocation';
+import { COMMUNITY_CATEGORIES, PLACE_MAX_LENGTH, publishPanorama } from '../services/community';
 import { accentAlpha, colors, radii, SCREEN_PADDING } from '../theme';
 import type { SavedPanoramaItem } from '../types';
 
@@ -20,23 +23,46 @@ interface PublishSheetProps {
   item: SavedPanoramaItem | null;
   onClose: () => void;
   onPublished: () => void;
+  /** A new scan the user chose to post to everyone: its title is filled in and Cancel reads "Not now". */
+  newScan?: boolean;
 }
 
-/** Publish a saved panorama to the community: title, story, category. */
-export function PublishSheet({ item, onClose, onPublished }: PublishSheetProps) {
+/** Publish a saved panorama to the community: title, story, place, category. */
+export function PublishSheet({ item, onClose, onPublished, newScan = false }: PublishSheetProps) {
   const insets = useSafeAreaInsets();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [category, setCategory] = useState<string>('interior');
+  const [place, setPlace] = useState('');
+  const [category, setCategory] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [locating, setLocating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setTitle('');
+    setTitle(newScan ? (item?.title ?? '') : '');
     setDescription('');
-    setCategory('interior');
+    setPlace('');
+    setCategory(null);
     setError(null);
-  }, [item?.id]);
+  }, [item?.id, item?.title, newScan]);
+
+  const fillPlaceFromLocation = async () => {
+    setLocating(true);
+    setError(null);
+    try {
+      const found = await placeFromLocation();
+      // Keep what the user already typed, such as a beach or temple name, in front of the city.
+      setPlace((typed) => {
+        const mine = typed.trim();
+        if (!mine || mine.toLowerCase().includes(found.split(',')[0].toLowerCase())) return found;
+        return `${mine}, ${found}`.slice(0, PLACE_MAX_LENGTH);
+      });
+    } catch (err) {
+      setError(err instanceof PlaceLookupError ? err.message : "Couldn't find where you are. Type the place instead.");
+    } finally {
+      setLocating(false);
+    }
+  };
 
   const close = () => {
     if (!busy) onClose();
@@ -48,10 +74,18 @@ export function PublishSheet({ item, onClose, onPublished }: PublishSheetProps) 
       setError('Give your 360° a title.');
       return;
     }
+    if (!place.trim()) {
+      setError('Add the place where you took this 360°.');
+      return;
+    }
+    if (!category) {
+      setError('Choose a category.');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await publishPanorama(item, { title, description, category });
+      await publishPanorama(item, { title, description, category, place });
       onPublished();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not publish. Please try again.');
@@ -68,7 +102,7 @@ export function PublishSheet({ item, onClose, onPublished }: PublishSheetProps) 
             contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}
             keyboardShouldPersistTaps="handled"
           >
-            <Text style={styles.heading}>Publish to Community</Text>
+            <Text style={styles.heading}>{newScan ? 'Post your new 360°' : 'Publish to Community'}</Text>
             {item ? <Image source={{ uri: item.thumbnailUri }} style={styles.preview} resizeMode="cover" /> : null}
 
             <TextInput
@@ -93,8 +127,38 @@ export function PublishSheet({ item, onClose, onPublished }: PublishSheetProps) 
               accessibilityLabel="Story and hashtags, optional"
               style={[styles.input, styles.multiline]}
             />
+            <View style={styles.placeRow}>
+              <TextInput
+                value={place}
+                onChangeText={setPlace}
+                editable={!busy}
+                maxLength={PLACE_MAX_LENGTH}
+                placeholder="Place, for example Marina Beach, Chennai"
+                placeholderTextColor={colors.textMuted}
+                accessibilityLabel="Place"
+                autoCapitalize="words"
+                style={[styles.input, styles.placeInput]}
+              />
+              <Pressable
+                onPress={() => void fillPlaceFromLocation()}
+                disabled={busy || locating}
+                style={({ pressed }) => [styles.locate, (pressed || locating) && { opacity: 0.6 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Use my location"
+                accessibilityHint="Fills in the place with your city"
+              >
+                {locating ? (
+                  <ActivityIndicator color={colors.accent} />
+                ) : (
+                  <Ionicons name="locate" size={22} color={colors.accent} />
+                )}
+              </Pressable>
+            </View>
 
-            <View style={styles.categories}>
+            <Text style={styles.label} nativeID="publish-category-label">
+              Category
+            </Text>
+            <View style={styles.categories} accessibilityRole="radiogroup" accessibilityLabelledBy="publish-category-label">
               {COMMUNITY_CATEGORIES.map((c) => {
                 const selected = c.id === category;
                 return (
@@ -123,7 +187,7 @@ export function PublishSheet({ item, onClose, onPublished }: PublishSheetProps) 
             ) : null}
 
             <PillButton label={busy ? 'Publishing…' : 'Agree and publish'} onPress={() => void publish()} disabled={busy} />
-            <PillButton label="Cancel" variant="secondary" onPress={close} disabled={busy} />
+            <PillButton label={newScan ? 'Not now' : 'Cancel'} variant="secondary" onPress={close} disabled={busy} />
           </ScrollView>
         </View>
       </KeyboardAvoidingView>
@@ -154,6 +218,19 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   multiline: { minHeight: 92 },
+  placeRow: { flexDirection: 'row', gap: 8 },
+  placeInput: { flex: 1 },
+  locate: {
+    width: 50,
+    height: 50,
+    borderRadius: radii.md,
+    backgroundColor: colors.elevated,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  label: { color: colors.textSecondary, fontSize: 14, fontWeight: '600', marginBottom: -6 },
   categories: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
     height: 44,

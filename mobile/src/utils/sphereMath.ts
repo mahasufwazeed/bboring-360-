@@ -224,11 +224,27 @@ export function verticalYawRateRad(
 }
 
 /**
- * Rotate a camera basis about the world vertical so its heading becomes `yawRad`, leaving pitch
- * and roll untouched. Used to replace the magnetometer-fused heading with a gyro-integrated one.
+ * How far the phone turned about the world vertical between two bases (rad, positive = right).
+ * Unlike the change in `worldYawRad`, this does not jump by 180° when the camera is tilted past
+ * straight up or straight down: there the heading flips, but the phone has not turned.
  */
-export function withWorldYaw(basis: CameraBasis, yawRad: number): CameraBasis {
-  const d = wrapAngleRad(yawRad - basis.worldYawRad);
+export function verticalTurnRad(from: CameraBasis, to: CameraBasis): number {
+  // rotation from -> to, as a matrix: sum over the axes of to_axis ⊗ from_axis
+  const r = (row: keyof Vec3, col: keyof Vec3) =>
+    to.right[row] * from.right[col] + to.up[row] * from.up[col] + to.forward[row] * from.forward[col];
+  const sinPart = (r('x', 'z') - r('z', 'x')) / 2;
+  const cosAngle = clamp((r('x', 'x') + r('y', 'y') + r('z', 'z') - 1) / 2, -1, 1);
+  const angle = Math.acos(cosAngle);
+  const sinAngle = Math.sin(angle);
+  return safeFinite(sinAngle > 1e-6 ? (sinPart * angle) / sinAngle : sinPart, 0);
+}
+
+/**
+ * Rotate a camera basis about the world vertical by `offsetRad`, leaving pitch and roll untouched.
+ * Used to correct the magnetometer-fused heading with a gyro-integrated one.
+ */
+export function withHeadingOffset(basis: CameraBasis, offsetRad: number): CameraBasis {
+  const d = offsetRad;
   if (d === 0) return basis;
   const c = Math.cos(d);
   const s = Math.sin(d);
@@ -238,7 +254,7 @@ export function withWorldYaw(basis: CameraBasis, yawRad: number): CameraBasis {
     right: rot(basis.right),
     up: rot(basis.up),
     forward: rot(basis.forward),
-    worldYawRad: wrapAngleRad(yawRad),
+    worldYawRad: wrapAngleRad(basis.worldYawRad + d),
   };
 }
 
@@ -419,7 +435,9 @@ export function isFrameTooCloseToCaptured(
     const angularSep = angularDistanceDeg(candVec, prevVec);
 
     if (isPolarTarget) {
-      if (angularSep < 14) return true;
+      // The two ceiling (and floor) dots are 36° apart and each may be missed by 13°, so two good
+      // shots can be as close as 10°. 14 here refused some of them without saying why.
+      if (angularSep < 9.5) return true;
       continue;
     }
 

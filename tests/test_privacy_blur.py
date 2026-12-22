@@ -37,6 +37,37 @@ class BlurAreas(unittest.TestCase):
         self.assertTrue(np.array_equal(pb.blur_areas(pano, []), pano))
 
 
+class MergeSame(unittest.TestCase):
+    def found(self, cx: float, cy: float = 500.0, w: float = 40.0, kind: str = "face", score: float = 0.9) -> dict:
+        return {"kind": kind, "cx": cx, "cy": cy, "w": w, "h": 50.0, "score": score}
+
+    def test_one_face_seen_from_three_views_is_one_area(self):
+        merged = pb._merge_same([self.found(1000, w=36), self.found(1006, 504, 40), self.found(994, 496, 52)], W)
+        self.assertEqual(len(merged), 1)
+        self.assertAlmostEqual(merged[0]["cx"], 1000, delta=1)
+        self.assertEqual(merged[0]["w"], 40)
+
+    def test_copies_across_the_seam_stay_one_area_on_the_seam(self):
+        merged = pb._merge_same([self.found(2), self.found(W - 4)], W)
+        self.assertEqual(len(merged), 1)
+        off = (merged[0]["cx"] + W / 2) % W - W / 2
+        self.assertLess(abs(off), 3)
+
+    def test_two_people_side_by_side_stay_two(self):
+        self.assertEqual(len(pb._merge_same([self.found(1000), self.found(1100)], W)), 2)
+
+    def test_a_face_and_a_plate_in_one_place_stay_two(self):
+        self.assertEqual(len(pb._merge_same([self.found(1000), self.found(1002, kind="plate")], W)), 2)
+
+    def test_blur_stays_close_to_the_face(self):
+        pano = noise()
+        out = pb.blur_areas(pano, pb._merge_same([self.found(1000), self.found(1008), self.found(992)], W))
+        ys, xs = np.nonzero(np.any(out != pano, axis=2))
+        # 40 x 50 face: the changed patch is at most ~1.4x its size
+        self.assertLessEqual(xs.max() - xs.min(), 56)
+        self.assertLessEqual(ys.max() - ys.min(), 76)
+
+
 class ViewGeometry(unittest.TestCase):
     def test_a_box_lands_where_the_view_looks(self):
         middle = pb.VIEW_PX / 2

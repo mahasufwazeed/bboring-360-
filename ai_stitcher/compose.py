@@ -1260,6 +1260,88 @@ def ghost_map(items: list[Warped], full_masks: list[np.ndarray], canvas_w: int, 
                   "ghost_area_pct": round(100.0 * float((g > 0.5).mean()), 3)}
 
 
+def wrap_join(ext: np.ndarray, ext_mask: np.ndarray, W: int, pad: int, half: int | None = None,
+              work_scale: int = 4, feather_px: int = 8) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Cut one period [0, W) out of the blended extended canvas without a straight seam at the wrap.
+
+    The extended canvas holds every column near the cut twice: at its own place (canvas x + pad)
+    and one period away (canvas x + pad + W). Seams and blending treat the two copies separately,
+    so below the horizon row a different frame can win each copy, and the plain crop
+    ext[:, pad:pad + W] then joins them along a ruler-straight vertical line: a near chair shows
+    its base on one side and stray legs on the other (1d7d19daef87, 6e94c48613ed, 554ad306e091).
+
+    Here, inside a band of +/-half columns round the cut, each row switches from the far copy to
+    the near copy along the cheapest connected path through |near - far| (dynamic programming at
+    1/work_scale size), so the join runs through floor or wall where both copies agree, with a
+    short feather. Outside the band the result is exactly the old crop."""
+    H = ext.shape[0]
+    if half is None:
+        half = pad // 2
+    half = int(min(half, pad, W // 4))
+    if half < 4 * work_scale:
+        return ext[:, pad:pad + W], ext_mask[:, pad:pad + W], {"wrap_join": "skipped"}
+    near = ext[:, pad - half:pad + half]            # pano columns [-half, half) at their own place
+    far = ext[:, W + pad - half:W + pad + half]      # the same columns one period away
+    nm = ext_mask[:, pad - half:pad + half] > 0
+    fm = ext_mask[:, W + pad - half:W + pad + half] > 0
+    # where only one copy has pixels, use it for both (no cost to switch there)
+    near = np.where((~nm & fm)[..., None], far, near)
+    far = np.where((~fm & nm)[..., None], near, far)
+    both = nm | fm
+
+    s = work_scale
+    hs, ws = max(1, H // s), max(1, (2 * half) // s)
+    a = cv2.resize(near, (ws, hs), interpolation=cv2.INTER_AREA).astype(np.float32)
+    b = cv2.resize(far, (ws, hs), interpolation=cv2.INTER_AREA).astype(np.float32)
+    cost = np.abs(a - b).sum(axis=2)
+    # edges count double: a path along an object outline is as bad as one through it
+    ga = cv2.Laplacian(cv2.cvtColor(a.astype(np.uint8), cv2.COLOR_BGR2GRAY), cv2.CV_32F)
+    gb = cv2.Laplacian(cv2.cvtColor(b.astype(np.uint8), cv2.COLOR_BGR2GRAY), cv2.CV_32F)
+    cost += np.abs(ga - gb)
+    cost = cv2.GaussianBlur(cost, (0, 0), 1.0)
+    # tie-break toward the planned cut (the centre of a horizon frame, where both copies match)
+    cost += 0.02 * np.abs(np.arange(ws, dtype=np.float32) - ws / 2)[None, :]
+
+    acc = cost.copy()
+    back = np.zeros((hs, ws), np.int8)
+    for y in range(1, hs):
+        prev = acc[y - 1]
+        left = np.r_[np.inf, prev[:-1]]
+        right = np.r_[prev[1:], np.inf]
+        stack = np.stack([left, prev, right])
+        k = stack.argmin(axis=0)
+        acc[y] += stack[k, np.arange(ws)]
+        back[y] = k.astype(np.int8) - 1
+    path = np.empty(hs, np.int64)
+    path[-1] = int(acc[-1].argmin())
+    for y in range(hs - 1, 0, -1):
+        path[y - 1] = min(ws - 1, max(0, path[y] + back[y, path[y]]))
+
+    # full-size switch column per row (band coordinates), then a short feather far -> near
+    yy = np.minimum(np.arange(H) // s, hs - 1)
+    c = (path[yy].astype(np.float32) + 0.5) * s
+    c = cv2.GaussianBlur(c.reshape(-1, 1), (1, 0), sigmaX=0.1, sigmaY=float(s)).ravel()
+    xs = np.arange(2 * half, dtype=np.float32)[None, :]
+    alpha = np.clip((xs - c[:, None] + feather_px) / (2.0 * feather_px), 0.0, 1.0)[..., None]
+    band = np.clip(far.astype(np.float32) * (1 - alpha) + near.astype(np.float32) * alpha + 0.5, 0, 255).astype(np.uint8)
+
+    pano = ext[:, pad:pad + W].copy()
+    valid = ext_mask[:, pad:pad + W].copy()
+    pano[:, :half] = band[:, half:]
+    pano[:, W - half:] = band[:, :half]
+    vb = (both.astype(np.uint8) * 255)
+    valid[:, :half] = vb[:, half:]
+    valid[:, W - half:] = vb[:, :half]
+
+    on_path = cost[np.arange(hs), path]
+    straight = cost[:, ws // 2]
+    info = {"wrap_join": "path", "wrap_band_px": 2 * half,
+            "wrap_path_cost": round(float(on_path.mean()), 2),
+            "wrap_straight_cost": round(float(straight.mean()), 2),
+            "wrap_path_max_offset_px": int(np.abs((path + 0.5) * s - half).max())}
+    return pano, valid, info
+
+
 def blend(items: list[Warped], canvas_w: int, canvas_h: int, blend_strength: float = 5.0,
           low_band_frac: float = 0.0, full_masks: list[np.ndarray] | None = None,
           ghost_guard: bool = False, skip_src: frozenset = frozenset()) -> tuple[np.ndarray, np.ndarray, dict]:

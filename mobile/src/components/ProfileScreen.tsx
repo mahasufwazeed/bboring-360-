@@ -15,6 +15,7 @@ import {
   setPreference,
   subscribePreferences,
 } from '../services/preferences';
+import { enableDailyTips, syncDailyTips } from '../services/dailyTips';
 import {
   clearPreviewCache,
   formatMegabytes,
@@ -188,6 +189,40 @@ export function ProfileScreen({
             value={cameraStatus}
             valueOk={cameraStatus === 'Ready'}
             onPress={cameraPermission && !cameraGranted ? handleCameraRow : undefined}
+          />
+        </SettingsGroup>
+
+        <GroupHeading title="Notifications" />
+        <SettingsGroup>
+          <GroupRow
+            icon="bulb-outline"
+            title="Daily tips"
+            subtitle="One 360° fact or scanning tip each evening"
+            right={
+              <Toggle
+                value={prefs.dailyTips}
+                onValueChange={(on) => {
+                  if (!on) {
+                    void setPreference('dailyTips', false).then(() => syncDailyTips(false));
+                    return;
+                  }
+                  void enableDailyTips().then((allowed) => {
+                    void setPreference('dailyTips', allowed);
+                    if (!allowed) {
+                      Alert.alert(
+                        'Notifications are off',
+                        'To get daily tips, allow notifications for Boring360 in your phone settings.',
+                        [
+                          { text: 'Not now', style: 'cancel' },
+                          { text: 'Open settings', onPress: () => void Linking.openSettings() },
+                        ]
+                      );
+                    }
+                  });
+                }}
+                accessibilityLabel="Daily tips"
+              />
+            }
           />
         </SettingsGroup>
 

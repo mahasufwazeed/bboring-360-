@@ -504,6 +504,15 @@ export interface StitchStatusPayload {
   /** Only while queued and waiting for a free worker: 1-based place in line and wait estimate. */
   queue_position?: number;
   queue_eta_min?: number;
+  /** Rough 2048 px sphere, ready ~45 s before the full panorama (server 2026-12-21). */
+  early_preview_url?: string;
+}
+
+/** Full link to the quick preview, or undefined when the server has none yet. */
+function earlyPreviewFrom(payload: StitchStatusPayload, serverUrl: string): string | undefined {
+  return typeof payload.early_preview_url === 'string' && payload.early_preview_url
+    ? resolveOutputUrl(payload.early_preview_url, serverUrl)
+    : undefined;
 }
 
 /** Build a viewer-ready PanoramaHistoryItem from a completed cloud StitchResponse. */
@@ -826,7 +835,7 @@ export function stitchPanorama(
       serverUrl: string;
       aiQuality: AiQualityPreset;
     }) => void;
-    onProgress?: (stageLabel: string, progress: number, status?: string) => void;
+    onProgress?: (stageLabel: string, progress: number, status?: string, earlyPreviewUrl?: string) => void;
     /**
      * Optional: return the id of a session that already holds exactly these frames (uploaded while
      * scanning), waiting for its last uploads and reporting progress. Null => normal full upload.
@@ -1065,7 +1074,7 @@ export function stitchPanorama(
           const status = payload.status || 'stitching';
           const progress = typeof payload.progress === 'number' ? payload.progress : 25;
           const stageLabel = formatConsumerStageLabel(payload.stage_label, status);
-          callbacks.onProgress?.(stageLabel, progress, status);
+          callbacks.onProgress?.(stageLabel, progress, status, earlyPreviewFrom(payload, base));
 
           if (status === 'completed') {
             const finalResult = (payload.result ?? payload) as StitchResponse | null;
@@ -1379,7 +1388,7 @@ export function pollStitchJobUntilDone(
   serverUrl: string,
   callbacks: {
     startedAt?: number;
-    onProgress?: (stageLabel: string, progress: number, status?: string) => void;
+    onProgress?: (stageLabel: string, progress: number, status?: string, earlyPreviewUrl?: string) => void;
   } = {}
 ): StitchUploadHandle {
   const masterAbortController = new AbortController();
@@ -1406,7 +1415,7 @@ export function pollStitchJobUntilDone(
         const status = payload.status || 'stitching';
         const progress = typeof payload.progress === 'number' ? payload.progress : 25;
         const stageLabel = formatConsumerStageLabel(payload.stage_label, status);
-        callbacks.onProgress?.(stageLabel, progress, status);
+        callbacks.onProgress?.(stageLabel, progress, status, earlyPreviewFrom(payload, serverUrl));
 
         if (status === 'completed') {
           const finalResult = (payload.result ?? payload) as StitchResponse | null;

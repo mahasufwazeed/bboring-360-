@@ -76,7 +76,8 @@ import {
   wrapAngleDeg,
   wrapAngleRad,
   verticalYawRateRad,
-  withWorldYaw,
+  verticalTurnRad,
+  withHeadingOffset,
 } from '../utils/sphereMath';
 import { findNextGapTarget, isGapTargetId } from '../utils/gapFill';
 
@@ -131,11 +132,11 @@ function exifNumber(value: unknown): number | undefined {
  */
 /**
  * Lab ceiling/floor shots: the image blur score is useless on plain paint, so steadiness comes
- * from the gyro. Stricter than the main app's 12°/s before the shot, and a retake if the phone
- * turned faster than this while the shutter was open.
+ * from the gyro, before the shot and again while the shutter was open. Same limits as the side
+ * shots since 2026-12-20: 6 and 8 were too hard to meet with the arms up or stretched out.
  */
-const LAB_POLE_STABILITY_DEG_PER_SEC = 6;
-const LAB_POLE_SHOT_MAX_DEG_PER_SEC = 8;
+const LAB_POLE_STABILITY_DEG_PER_SEC = TARGET_STABILITY_DEG_PER_SEC;
+const LAB_POLE_SHOT_MAX_DEG_PER_SEC = 10;
 // Lab: the same gyro check for the side (non-pole) shots. Slightly looser than the 8.5 deg/s hold
 // gate so only a real turn during the shutter triggers it (captures 179c327ed6db / fffdd21fbc97
 // both had one smeared middle-row frame by the exit doors that the sharpness score let through).
@@ -361,9 +362,10 @@ function GuidedCaptureScreenInner({
   // steel desks / PCs bend by up to ~25 deg indoors (prod job a4ab303fc569: horizon frames ended
   // up 20-45 deg apart instead of 36, leaving a gap). Tilt still comes from the fused attitude
   // (gravity-referenced); only the heading is replaced.
-  const gyroYawRef = useRef<number | null>(null);
+  /** Added to the fused heading so that it turns exactly as the gyroscope says (rad). */
+  const headingOffsetRef = useRef(0);
   const gyroTsRef = useRef<number | null>(null);
-  const prevFusedYawRef = useRef<number | null>(null);
+  const prevFusedRef = useRef<CameraBasis | null>(null);
   const yawSignRef = useRef<number>(1);
   const yawSignVoteRef = useRef<number>(0);
   const angularVelRef = useRef<number>(0);
@@ -390,6 +392,8 @@ function GuidedCaptureScreenInner({
   const holdLastTickMsRef = useRef<number | null>(null);
   const holdDriftStartMsRef = useRef<number | null>(null);
   const stillSinceMsRef = useRef<number | null>(null);
+  /** The accelerometer's own reading at rest (≈1 g), learned as the scan goes. */
+  const gravityRef = useRef(1.0);
   const cooldownUntilRef = useRef<number>(0);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -863,7 +867,13 @@ function GuidedCaptureScreenInner({
           Accelerometer.setUpdateInterval(32);
           accelSubscription = Accelerometer.addListener((accel: AccelerometerMeasurement) => {
             const mag = Math.hypot(accel.x, accel.y, accel.z);
-            const instantShake = Math.abs(mag - 1.0);
+            // Shake = change from this phone's own resting reading, not from an ideal 1 g: some
+            // accelerometers read a few percent high or low at rest, which kept them over the
+            // 0.045 g limit forever ("HOLD STEADY", no photo ever taken).
+            if (Number.isFinite(mag) && mag > 0.6 && mag < 1.5) {
+              gravityRef.current = gravityRef.current * 0.97 + mag * 0.03;
+            }
+            const instantShake = Math.abs(mag - gravityRef.current);
             const smoothed = linearShakeRef.current * 0.45 + instantShake * 0.55;
             linearShakeRef.current = Math.max(instantShake * 0.85, smoothed);
           });
@@ -872,9 +882,9 @@ function GuidedCaptureScreenInner({
         }
 
         DeviceMotion.setUpdateInterval(16);
-        gyroYawRef.current = null;
+        headingOffsetRef.current = 0;
         gyroTsRef.current = null;
-        prevFusedYawRef.current = null;
+        prevFusedRef.current = null;
         yawSignVoteRef.current = 0;
         subscription = DeviceMotion.addListener((data: DeviceMotionMeasurement) => {
           try {
@@ -887,23 +897,19 @@ function GuidedCaptureScreenInner({
           );
           const rate = data.rotationRate;
           const rateTs = rate && typeof rate.timestamp === 'number' ? rate.timestamp : null;
-          if (gyroYawRef.current === null || !rate || rateTs === null) {
-            // start (or no gyro): follow the fused heading
-            gyroYawRef.current = gyroYawRef.current ?? fused.worldYawRad;
-          } else if (gyroTsRef.current !== null && rateTs > gyroTsRef.current) {
+          const prevFused = prevFusedRef.current;
+          // Start, no gyro, or JS stalled (e.g. while a photo is taken; one gyro sample can't stand
+          // for the whole gap): keep the offset, i.e. follow the fused heading's own change.
+          if (rate && rateTs !== null && prevFused && gyroTsRef.current !== null && rateTs > gyroTsRef.current) {
             const dt = rateTs - gyroTsRef.current;
-            if (dt >= 0.25 && prevFusedYawRef.current !== null) {
-              // JS stalled (e.g. while a photo is taken): one gyro sample can't stand for the
-              // whole gap, so carry the fused heading's change over it instead
-              gyroYawRef.current = wrapAngleRad(
-                gyroYawRef.current + wrapAngleRad(fused.worldYawRad - prevFusedYawRef.current)
-              );
-            } else if (dt < 0.25) {
+            if (dt < 0.25) {
               const yawRate = verticalYawRateRad(fused, rate);
+              // Turn about the vertical, not the change in heading: that flips by 180° when the
+              // phone is tilted past straight up or down, which put shots 33 and 34 out of reach.
+              const fusedStep = verticalTurnRad(prevFused, fused);
               // Self-check of the axis/sign convention: over short steps the fused heading moves
               // with the gyro (magnetometer correction is slow), so their signs must agree.
-              if (prevFusedYawRef.current !== null && Math.abs(yawRate) > 0.35) {
-                const fusedStep = wrapAngleRad(fused.worldYawRad - prevFusedYawRef.current);
+              if (Math.abs(yawRate) > 0.35) {
                 if (Math.abs(fusedStep) > 0.003) {
                   const agree = Math.sign(fusedStep) === Math.sign(yawRate * yawSignRef.current);
                   yawSignVoteRef.current = Math.max(-20, Math.min(20, yawSignVoteRef.current + (agree ? 1 : -1)));
@@ -913,12 +919,14 @@ function GuidedCaptureScreenInner({
                   }
                 }
               }
-              gyroYawRef.current = wrapAngleRad(gyroYawRef.current + yawSignRef.current * yawRate * dt);
+              headingOffsetRef.current = wrapAngleRad(
+                headingOffsetRef.current + yawSignRef.current * yawRate * dt - fusedStep
+              );
             }
           }
           if (rateTs !== null) gyroTsRef.current = rateTs;
-          prevFusedYawRef.current = fused.worldYawRad;
-          const basis = withWorldYaw(fused, gyroYawRef.current);
+          prevFusedRef.current = fused;
+          const basis = withHeadingOffset(fused, headingOffsetRef.current);
           const now = Date.now();
           if (prevForwardRef.current && prevMotionTsRef.current !== null) {
             const dtSec = Math.max(0.008, (now - prevMotionTsRef.current) / 1000);

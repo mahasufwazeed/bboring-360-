@@ -29,10 +29,14 @@ GPU_MEMORY_MB = 8192
 # whole idle window. Staging trial on c14c9f2571bb: ~INR 0.81 -> 0.66 per lone scan, same output.
 GPU_SCALEDOWN_SEC = 3
 STITCH_SCALEDOWN_SEC = 2
+# Since 2026-12-20 (was 2 cores / 4 GiB / 120 s idle). Staging ran 50 users at once on this size.
+WEB_CPU_CORES = 1.0
+WEB_MEMORY_MB = 2048
+WEB_SCALEDOWN_SEC = 30
 
 # Spend guards (same as staging). Container caps bound the burn rate: even if flooded, at most 5
 # stitch workers (4 CPU / 8 GiB), 2 T4 workers and 2 web containers run at once: $1.27 + $1.40 +
-# $0.25 = about $2.9/hour at Modal's Dec 2026 rates. Jobs beyond the cap wait in Modal's queue.
+# $0.13 = about $2.8/hour at Modal's Dec 2026 rates. Jobs beyond the cap wait in Modal's queue.
 # Timeouts bound one job: the slowest production job on record took 282 s (4K, Hugin) and the
 # longest GPU call 64 s. A failed stitch is caught in app._run_stitch_job and never retried;
 # Modal's single retry only covers a crashed or timed-out container.
@@ -206,8 +210,9 @@ image = (
             "BORING360_STITCH_ENGINE_4K": "ai",
             # 8K (8192x4096) is the app default since 2026-12-19; a 4K copy comes from the same stitch.
             "BORING360_ALLOW_8K": "1",
-            # Faces and number plates are blurred before any copy is written (privacy_blur.py)
-            "BORING360_PRIVACY_BLUR": "1",
+            # Face / number plate blur (privacy_blur.py): OFF since 2026-12-21, the user's decision.
+            # The privacy policy makes users responsible for the people in their panoramas instead.
+            "BORING360_PRIVACY_BLUR": "0",
             # Clean-floor fill is a staging trial, not approved for production: keep it off.
             "BORING360_AI_FLOOR_FILL": "0",
             # Off since 2026-12-18: the public privacy policy says uploaded photos are deleted after
@@ -349,9 +354,10 @@ class StitchWorker:
 
         app_module._get_lama_model()
         app_module._get_yolo_seg_model()
-        import privacy_blur
+        if app_module.PRIVACY_BLUR_ENABLED:
+            import privacy_blur
 
-        privacy_blur.load_models(app_module._get_yolo_seg_model())
+            privacy_blur.load_models(app_module._get_yolo_seg_model())
         self.app_module = app_module
 
     @modal.enter(snap=False)
@@ -394,9 +400,9 @@ def cleanup() -> dict:
 
 @app.function(
     image=image,
-    cpu=2.0,
-    memory=4096,
-    scaledown_window=120,
+    cpu=WEB_CPU_CORES,
+    memory=WEB_MEMORY_MB,
+    scaledown_window=WEB_SCALEDOWN_SEC,
     timeout=900,
     max_containers=WEB_MAX_CONTAINERS,
     volumes={MODAL_STORAGE_ROOT: outputs_volume},

@@ -52,8 +52,10 @@ PREWARM_HOLD_SEC = 45.0
 STITCH_SCALEDOWN_SEC = 2
 
 # Spend guards. Container caps bound the burn rate: even if flooded, at most 5 stitch workers
-# (4 CPU / 8 GiB), 2 T4 workers and 2 web containers run at once: $1.27 + $1.40 + $0.25 = about
-# $2.9/hour at Modal's Dec 2026 rates (CPU $0.0473/core/h, memory $0.008/GiB/h, T4 $0.54/h). Jobs beyond the cap wait in Modal's queue rather than fail. Timeouts bound one job: an
+# (4 CPU / 8 GiB), 2 T4 workers and 2 web containers run at once: $1.27 + $1.40 + $0.15 = about
+# $2.8/hour at Modal's Dec 2026 rates (CPU $0.0473/core/h, memory $0.008/GiB/h, T4 $0.54/h; the web
+# container uses up to ~3.6 GiB whatever it reserves). 50 users at once were tested on 2026-12-20 with
+# 20 / 8 / 6 (about $11/hour at most): longest wait under 5 min. Jobs beyond the cap wait in Modal's queue rather than fail. Timeouts bound one job: an
 # 8K job takes ~100 s and the slowest legit path (AI engine fails, Hugin fallback) a few minutes;
 # a matching call takes 15-40 s. A failed stitch is caught in app._run_stitch_job and never
 # retried; Modal's single retry only covers a crashed or timed-out container.
@@ -143,8 +145,8 @@ image = (
             # Clean-floor trial (2026-12-11): the spot under the camera is filled with LaMa in a
             # top-down view (ai_stitcher/floor_fill.py) instead of the round logo. Not set in prod.
             "BORING360_AI_FLOOR_FILL": "1",
-            # Faces and number plates are blurred before any copy is written (privacy_blur.py)
-            "BORING360_PRIVACY_BLUR": "1",
+            # Face / number plate blur (privacy_blur.py): OFF since 2026-12-21, as in production.
+            "BORING360_PRIVACY_BLUR": "0",
             # queue position / wait estimate shown in the app (one stitch per worker container)
             "BORING360_STITCH_SLOTS": str(STITCH_MAX_CONTAINERS),
             # Sign-in check (app.py): "optional" until the Lab build that sends the Firebase token
@@ -309,9 +311,10 @@ class StitchWorker:
 
         app_module._get_lama_model()
         app_module._get_yolo_seg_model()
-        import privacy_blur
+        if app_module.PRIVACY_BLUR_ENABLED:
+            import privacy_blur
 
-        privacy_blur.load_models(app_module._get_yolo_seg_model())
+            privacy_blur.load_models(app_module._get_yolo_seg_model())
         self.app_module = app_module
 
     @modal.enter(snap=False)
@@ -337,11 +340,18 @@ class StitchWorker:
             self.app_module._commit_modal_storage()
 
 
+# Web server size. Cost trial 2026-12-20: it was 2 cores / 4 GiB with a 120 s idle window, and cost more
+# per scan than the stitch itself.
+WEB_CPU_CORES = 1.0
+WEB_MEMORY_MB = 2048
+WEB_SCALEDOWN_SEC = 30
+
+
 @app.function(
     image=image,
-    cpu=2.0,
-    memory=4096,
-    scaledown_window=120,
+    cpu=WEB_CPU_CORES,
+    memory=WEB_MEMORY_MB,
+    scaledown_window=WEB_SCALEDOWN_SEC,
     timeout=900,
     max_containers=WEB_MAX_CONTAINERS,
     volumes={MODAL_STORAGE_ROOT: outputs_volume},

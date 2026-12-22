@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, BackHandler, StyleSheet, View } from 'react-native';
+import { Alert, AppState, BackHandler, Platform, StyleSheet, ToastAndroid, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import * as ImagePicker from 'expo-image-picker';
@@ -18,6 +18,7 @@ import { HomeScreen } from './src/components/HomeScreen';
 import { ManageAccountScreen } from './src/components/ManageAccountScreen';
 import { ManageSubscriptionScreen } from './src/components/ManageSubscriptionScreen';
 import { PanoramaViewerModal } from './src/components/PanoramaViewerModal';
+import { PublishSheet } from './src/components/PublishSheet';
 import { PostureGuideModal } from './src/components/PostureGuideModal';
 import { ProfileScreen } from './src/components/ProfileScreen';
 import { SplashOverlay } from './src/components/SplashOverlay';
@@ -33,12 +34,14 @@ import {
   newDraftId,
   saveCaptureDraft,
 } from './src/services/captureDrafts';
-import { autoPublish } from './src/services/autoPublish';
+import { autoPublish, setNewScanPrompt } from './src/services/autoPublish';
+import { promptForUpdate } from './src/services/updatePrompt';
 import { loadPostForViewer } from './src/services/community';
 import { needsEmailVerification } from './src/services/emailAuth';
 import { loadSlidesSeen, saveSlidesSeen } from './src/services/firstRun';
 import { removeProfilePhoto } from './src/services/profile';
 import { loadPreferences } from './src/services/preferences';
+import { syncDailyTips } from './src/services/dailyTips';
 import { getFirebaseAuthInstance } from './src/config/firebase';
 import { REQUIRE_SIGN_IN_TO_SCAN } from './src/config/variant';
 import {
@@ -107,6 +110,7 @@ const GUEST_USER: AppUserSession = {
   uid: 'guest-offline',
   email: null,
   displayName: 'Guest',
+  photoURL: null,
   providerLabel: 'Guest Access',
 };
 
@@ -118,6 +122,7 @@ function firebaseUserToSession(fbUser: User): AppUserSession {
     uid: fbUser.uid,
     email: fbUser.email,
     displayName: fbUser.displayName,
+    photoURL: fbUser.photoURL ?? fbUser.providerData?.find((p) => p.photoURL)?.photoURL ?? null,
     providerLabel,
   };
 }
@@ -153,6 +158,38 @@ function StudioRoot() {
   const [slidesSeen, setSlidesSeen] = useState<boolean | null>(null);
   const [settingsPage, setSettingsPage] = useState<'main' | 'account' | 'subscription'>('main');
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  // A new scan waiting for its place and category before it is posted (Settings: New panoramas > Everyone).
+  const [newScanToPost, setNewScanToPost] = useState<SavedPanoramaItem | null>(null);
+  const newScanDoneRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    setNewScanPrompt(
+      (item) =>
+        new Promise<void>((resolve) => {
+          newScanDoneRef.current = resolve;
+          setNewScanToPost(item);
+        })
+    );
+    return () => {
+      setNewScanPrompt(null);
+      newScanDoneRef.current?.();
+    };
+  }, []);
+
+  const closeNewScanPost = useCallback((posted: boolean) => {
+    setNewScanToPost(null);
+    newScanDoneRef.current?.();
+    newScanDoneRef.current = null;
+    if (posted && Platform.OS === 'android') ToastAndroid.show('Posted to the community', ToastAndroid.LONG);
+  }, []);
+
+  // Once the opening animation is gone and someone is in the app, mention a newer version on Play.
+  const splashGone = !showSplashOverlay;
+  const inApp = user !== null;
+
+  // A scan offered to one account is never posted under the next one to sign in.
+  const userUid = user?.uid ?? null;
+  useEffect(() => closeNewScanPost(false), [userUid, closeNewScanPost]);
 
   // 'home', 'explore', 'gallery' (Library) and 'profile' (Settings) are tabs; 'camera' is the full-screen scan.
   const [activeScreen, setActiveScreen] = useState<'home' | 'camera' | 'gallery' | 'explore' | 'profile'>('home');
@@ -166,6 +203,19 @@ function StudioRoot() {
   const [stitchError, setStitchError] = useState<string | null>(null);
   const [stitchProgress, setStitchProgress] = useState<StitchProgress | null>(null);
   const [isBackgroundedStitch, setIsBackgroundedStitch] = useState(false);
+
+  // Update popup on every open: at start, and each time the app comes back to the screen. Not over
+  // the camera mid-scan (that has its own "Continue your scan?") or the processing screen.
+  const updateBlockedRef = useRef(false);
+  updateBlockedRef.current = activeScreen === 'camera' || (stitchProgress !== null && !isBackgroundedStitch);
+  useEffect(() => {
+    if (!splashGone || !inApp) return;
+    if (!updateBlockedRef.current) void promptForUpdate();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active' && !updateBlockedRef.current) void promptForUpdate();
+    });
+    return () => sub.remove();
+  }, [splashGone, inApp]);
   const [savedPanoramas, setSavedPanoramas] = useState<SavedPanoramaItem[]>([]);
   const [activePanorama, setActivePanorama] = useState<PanoramaHistoryItem | null>(null);
   const [viewerVisible, setViewerVisible] = useState(false);
@@ -270,7 +320,8 @@ function StudioRoot() {
 
   useEffect(() => {
     let active = true;
-    void loadPreferences();
+    // Refresh the next two weeks of daily tips (they are scheduled one day at a time).
+    void loadPreferences().then((prefs) => syncDailyTips(prefs.dailyTips));
     loadAiQuality().then((preset) => {
       if (active) setAiQuality(preset);
     });
@@ -493,7 +544,7 @@ function StudioRoot() {
 
       const handle = pollStitchJobUntilDone(job.jobId, job.serverUrl, {
         startedAt,
-        onProgress: (stageLabel, progress, status) => {
+        onProgress: (stageLabel, progress, status, earlyPreviewUrl) => {
           setStitchProgress((prev) =>
             prev
               ? {
@@ -502,6 +553,7 @@ function StudioRoot() {
                   uploadProgress: 1,
                   serverProgress: progress,
                   stageLabel,
+                  earlyPreviewUrl: earlyPreviewUrl ?? prev.earlyPreviewUrl,
                 }
               : null
           );
@@ -747,7 +799,7 @@ function StudioRoot() {
               : null
           );
         },
-        onProgress: (stageLabel, progress, status) => {
+        onProgress: (stageLabel, progress, status, earlyPreviewUrl) => {
           const normalizedStatus =
             status === 'uploading'
               ? 'uploading'
@@ -762,6 +814,7 @@ function StudioRoot() {
                   uploadProgress: status === 'uploading' ? prev.uploadProgress : 1,
                   serverProgress: progress,
                   stageLabel,
+                  earlyPreviewUrl: earlyPreviewUrl ?? prev.earlyPreviewUrl,
                 }
               : null
           );
@@ -914,12 +967,68 @@ function StudioRoot() {
     });
   }, []);
 
-  // Android hardware Back: Gallery -> Home, Capture -> Home (Processing stays put; the viewer
-  // modal handles its own Back via onRequestClose and reveals the Gallery underneath).
+  // Leaving a scan part-way (Back, the X): ask first, so a stray tap doesn't end it. The shots
+  // taken are kept in the Library either way (saveCaptureDraft above).
+  const askingToLeaveRef = useRef(false);
+  const confirmLeaveCapture = useCallback(
+    (title: string, keepLabel: string) => {
+      if (frames.length === 0) {
+        setActiveScreen('home');
+        return;
+      }
+      if (askingToLeaveRef.current) return;
+      askingToLeaveRef.current = true;
+      const n = frames.length;
+      Alert.alert(
+        title,
+        `You've taken ${n} photo${n === 1 ? '' : 's'}. If you stop now, ${n === 1 ? 'it is' : 'they are'} kept in your Library, and you can stitch them later.`,
+        [
+          { text: keepLabel, style: 'cancel', onPress: () => { askingToLeaveRef.current = false; } },
+          {
+            text: 'Stop scan',
+            style: 'destructive',
+            onPress: () => {
+              askingToLeaveRef.current = false;
+              setActiveScreen('home');
+            },
+          },
+        ],
+        { cancelable: true, onDismiss: () => { askingToLeaveRef.current = false; } }
+      );
+    },
+    [frames.length]
+  );
+
+  // Home button: Android lets no app stop or delay it, so ask when the user comes back instead.
+  const appStateRef = useRef(AppState.currentState);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      const wasAway = appStateRef.current === 'background';
+      appStateRef.current = next;
+      if (
+        next === 'active' &&
+        wasAway &&
+        activeScreen === 'camera' &&
+        !stitchProgress &&
+        !autoSubmitted &&
+        frames.length > 0
+      ) {
+        confirmLeaveCapture('Continue your scan?', 'Continue scan');
+      }
+    });
+    return () => sub.remove();
+  }, [activeScreen, autoSubmitted, confirmLeaveCapture, frames.length, stitchProgress]);
+
+  // Android hardware Back: Gallery -> Home, Capture -> asks, then Home (Processing stays put; the
+  // viewer modal handles its own Back via onRequestClose and reveals the Gallery underneath).
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (viewerVisible) return false;
       if (stitchProgress && !isBackgroundedStitch) return true;
+      if (activeScreen === 'camera' && !stitchProgress) {
+        confirmLeaveCapture('Stop this scan?', 'Keep scanning');
+        return true;
+      }
       if (activeScreen === 'profile' && settingsPage !== 'main') {
         setSettingsPage('main');
         return true;
@@ -931,7 +1040,7 @@ function StudioRoot() {
       return false;
     });
     return () => sub.remove();
-  }, [activeScreen, isBackgroundedStitch, settingsPage, stitchProgress, viewerVisible]);
+  }, [activeScreen, confirmLeaveCapture, isBackgroundedStitch, settingsPage, stitchProgress, viewerVisible]);
 
   const handleDismissPostureModal = useCallback(() => {
     const mode = postureModalMode;
@@ -944,9 +1053,11 @@ function StudioRoot() {
   const handleExitCamera = useCallback(() => {
     if (stitchProgress) {
       handleCancelStitch();
+      setActiveScreen('home');
+      return;
     }
-    setActiveScreen('home');
-  }, [handleCancelStitch, stitchProgress]);
+    confirmLeaveCapture('Stop this scan?', 'Keep scanning');
+  }, [confirmLeaveCapture, handleCancelStitch, stitchProgress]);
 
   return (
     <View style={styles.root}>
@@ -1113,6 +1224,13 @@ function StudioRoot() {
               }
               onDelete={handleDeleteFromGallery}
               onClose={() => setViewerVisible(false)}
+            />
+
+            <PublishSheet
+              item={newScanToPost}
+              newScan
+              onClose={() => closeNewScanPost(false)}
+              onPublished={() => closeNewScanPost(true)}
             />
           </>
         ) : !slidesSeen ? (

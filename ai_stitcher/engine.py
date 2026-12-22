@@ -59,6 +59,10 @@ WHOLE_OBJECTS = os.environ.get("BORING360_AI_WHOLE_OBJECTS", "0") == "1"
 ALIGN_SEAMS = os.environ.get("BORING360_AI_ALIGN_SEAMS", "0") == "1"
 MIN_LINK_INLIERS = 15
 WRAP_PAD_FRACTION = 0.125
+# Join the two ends of the panorama along the cheapest path where both copies agree instead of
+# a straight crop. Off by default: the stray chair legs that prompted it (21 Dec) turned out to be
+# the photographer's own chair cut by the operator clean-up, not the wrap; no real-scan gain shown.
+WRAP_JOIN = os.environ.get("BORING360_AI_WRAP_JOIN", "0") == "1"
 COMPOSE_OVERSAMPLE = 1.3  # source pixels per canvas pixel kept for warping
 # Bicubic final remap: crisper than bilinear at ~1.3x minification, without the aliasing grain
 # of resampling full-res sources. Final sharpening is NOT done here: production already runs
@@ -412,9 +416,12 @@ class _Timer:
 def stitch(image_paths: list[Path], hfovs: list[float], priors: list[poses.Prior | None], output_path: Path, *,
            out_w: int = 2560, matcher: str = "deep", device: str = "auto", timer: Any = None,
            stats: dict | None = None, jpeg_quality: int = 95,
-           lens_estimated: bool = False) -> tuple[int, int, float, float, bool, dict]:
+           lens_estimated: bool = False,
+           on_preview: Callable[[np.ndarray], None] | None = None) -> tuple[int, int, float, float, bool, dict]:
     """lens_estimated: `hfovs` is a guess (the phone sent no focal length), so read the focal off the
-    matches first (align.estimate_focal_scale)."""
+    matches first (align.estimate_focal_scale).
+    on_preview: called once with a quick 2048 px panorama as soon as the frames are aligned
+    (quick_preview.py); it does not change the final panorama, and its errors are only logged."""
     timer = timer or _Timer()
     stats = stats if stats is not None else {}
     n = len(image_paths)
@@ -438,13 +445,18 @@ def stitch(image_paths: list[Path], hfovs: list[float], priors: list[poses.Prior
 
     # 1. pairs from gyro priors, then deep matching
     pairs = poses.neighbour_pairs(priors)
+    # A floor/ceiling photo taken by tilting past straight down/up is upside down (roll ~180) next to
+    # the side photos. The matchers expect upright pictures, so they see it turned round; the photo
+    # itself and its rotation stay as they are and the matched points are turned back below.
+    flipped = {i for i, p in enumerate(priors) if p is not None and math.cos(math.radians(p[2])) < 0}
+    upright = [cv2.rotate(im, cv2.ROTATE_180) if i in flipped else im for i, im in enumerate(images)]
     with timer.stage("ai_matching"):
         if _REMOTE_MATCHER is not None and matcher == "deep":
             # Full-res q95 frames on purpose. Uploading frames pre-shrunk to MATCH_WORK_EDGE (q92,
             # ~5 MB instead of ~34 MB) was tried on Dec 6 2026: it saved little, and on c830fab641fb
             # it moved a weakly matched blank-wall frame ~9 deg (2 of 2 staging runs, 0 of 2 before).
             t_enc = time.perf_counter()
-            enc = [cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes() for im in images]
+            enc = [cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes() for im in upright]
             t_remote = time.perf_counter()
             rep = _REMOTE_MATCHER(enc, pairs)
             call_s = time.perf_counter() - t_remote
@@ -454,7 +466,13 @@ def stitch(image_paths: list[Path], hfovs: list[float], priors: list[poses.Prior
             rep.encode_ms = int((t_remote - t_enc) * 1000)
             rep.call_ms = int(call_s * 1000)
         else:
-            rep = matching.MATCHERS[matcher](images, pairs, device=device)
+            rep = matching.MATCHERS[matcher](upright, pairs, device=device)
+    for p in rep.pairs if flipped else ():
+        for i, side in ((p.i, "pts_i"), (p.j, "pts_j")):
+            if i in flipped and len(getattr(p, side)):
+                w, h = sizes[i]
+                setattr(p, side, np.array([w - 1, h - 1], dtype=getattr(p, side).dtype) - getattr(p, side))
+    del upright
     stats["matching"] = rep.summary()
     stats["matching"]["pairs_from_priors"] = len(pairs)
     linked = [p for p in rep.pairs if p.inliers >= MIN_LINK_INLIERS]
@@ -473,21 +491,37 @@ def stitch(image_paths: list[Path], hfovs: list[float], priors: list[poses.Prior
                 f_full = [f * g for f in f_full]  # focal_scale below is relative to this
                 focal_max = align.FOCAL_SCALE_MAX_ESTIMATED
         reseed: dict = {}
+        R_gyro = list(R_prior)
         if os.environ.get("BORING360_AI_RESEED", "1") == "1":
             # a frame whose gyro heading drifted past the prior gate would lose every true match
             R_prior, reseed = align.reseed_drifted(R_prior, f_full, sizes,
                                                    [(p.i, p.j, p.pts_i, p.pts_j) for p in linked])
         anchor = poses.anchor_index(priors)
         R0 = [R if R is not None else np.eye(3) for R in R_prior]
-        Rs, fscale, dist, ba = align.bundle_adjust(R0, f_full, sizes, [(p.i, p.j, p.pts_i, p.pts_j) for p in linked],
-                                                   R_prior, use_roll_prior=align.priors_have_roll(priors),
-                                                   refine_distortion=align.REFINE_DISTORTION, focal_max=focal_max)
+        ba_args = dict(use_roll_prior=align.priors_have_roll(priors), refine_distortion=align.REFINE_DISTORTION,
+                       focal_max=focal_max)
+        links = [(p.i, p.j, p.pts_i, p.pts_j) for p in linked]
+        solution = align.bundle_adjust(R0, f_full, sizes, links, R_prior, **ba_args)
+        ring: dict = {}
+        if os.environ.get("BORING360_AI_CLOSE_RING", "1") == "1":
+            # heading drift round the ring: last column and first column drawn apart (doubled objects)
+            solution, ring = align.close_ring(solution, R_gyro, f_full, sizes, links, **ba_args)
+        Rs, fscale, dist, ba = solution
         if lens:
             lens["hfov_solved_deg"] = round(2 * math.degrees(math.atan(sizes[0][0] / (2 * f_full[0] * fscale))), 1)
         reach = align.connected_to(n, [(p.i, p.j) for p in linked], anchor)
     stats["alignment"] = {"convention": conv.as_dict(), "convention_median_err_deg": conv_scores,
                           "anchor": anchor, "frames_linked_to_anchor": len(reach),
-                          "frames_on_gyro_only": sorted(set(range(n)) - reach), **lens, **reseed, **ba}
+                          "frames_on_gyro_only": sorted(set(range(n)) - reach), **lens, **reseed, **ring, **ba}
+
+    if on_preview is not None:
+        with timer.stage("ai_quick_preview"):
+            try:
+                from . import quick_preview
+                on_preview(quick_preview.render(images, f_full, sizes, Rs, fscale, dist, anchor,
+                                                avoid_fn=operator_masks))
+            except Exception as exc:
+                logger.warning("quick preview failed: %s", exc)
 
     # 3. warp at canvas resolution (sources downscaled to what the canvas can show)
     canvas_scale = W / (2 * math.pi)
@@ -536,8 +570,12 @@ def stitch(image_paths: list[Path], hfovs: list[float], priors: list[poses.Prior
                                              ghost_guard=GHOST_GUARD, skip_src=no_parallax_fix)
         del full_masks
         stats["blend"] = binfo
-        pano = ext[:, pad:pad + W]
-        valid = ext_mask[:, pad:pad + W] > 0
+        if WRAP_JOIN:
+            pano, valid, stats["wrap"] = compose.wrap_join(ext, ext_mask, W, pad)
+            valid = valid > 0
+        else:
+            pano = ext[:, pad:pad + W]
+            valid = ext_mask[:, pad:pad + W] > 0
         # put the anchor frame's yaw back at the canvas centre
         anchor_u = compose._yaw_of(R_world @ Rs[anchor])
         shift = int(round(W / 2 - (anchor_u * canvas_scale + W / 2)))
