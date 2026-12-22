@@ -195,6 +195,15 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
     : page==='hotspots'&&room&&hotspot
       ? {...room,hotspots:placing?[]:[{...hotspot,label:hotspot.label||(hotspot.kind==='info'?'New note':'New arrow')}]}
       : room;
+  // previewRoom owns a filtered copy. Never add the return link to the saved tour.
+  const returnId = 'preview-return-' + room?.id;
+  if (page==='preview' && previewRoom && previous) {
+    const backLink = {
+      ...previewRoom.opening, id:returnId, kind:'room' as const, previewReturn:true,
+      label:'Return to ' + previous.name, targetRoomId:previous.id,
+    };
+    previewRoom.hotspots.push(backLink);
+  }
   const readyCount=tour?.rooms.filter(roomScan).length||0;
   const focus=floorRooms.find(r=>r.id===roomId) || floorRooms.find(r=>r.id===tour?.startRoomId) || floorRooms[0];
   const switchSection=(key:Section)=>{if(key===section)return;setSection(key);setMenu(null);setForm(null);setPicker(false);setPlan(false);if(key==='Rooms')setRoomId('');};
@@ -240,7 +249,9 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
       {loadError?<View style={s.content}><Text style={s.error}>{loadError}</Text><Btn label="Close" onPress={onClose}/></View>:loading?<ActivityIndicator style={{margin:20}} color={colors.accent}/>:null}
       {!loadError&&!loading&&page!=='edit'&&tour&&room?<>
         <TourViewer room={viewerRoom(tour,previewRoom||room)} scan={scan} editing={page==='hotspots'} placing={page==='hotspots'&&(!hotspot||placing)}
-          idle={!hotspot} onPlace={place} onHotspot={point=>{const saved=room.hotspots.find(h=>h.id===point.id);if(saved)hotspotTap(saved);}}
+          idle={!hotspot} onPlace={place} onHotspot={point=>{
+            if(page==='preview' && point.id===returnId){returnToRoom();return;}
+            const saved=room.hotspots.find(h=>h.id===point.id);if(saved)hotspotTap(saved);}}
           onOpening={async a=>{
             if(await commit(updateRoom(tour,room.id,{opening:angle(a)})))notify('Start view saved');
           }}/>
