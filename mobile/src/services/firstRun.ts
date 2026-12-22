@@ -25,3 +25,14 @@ export async function savePrivacyAccepted(): Promise<void> {
     JSON.stringify({ policy: PRIVACY_POLICY_URL, at: new Date().toISOString() })
   ).catch(() => {});
 }
+
+const TOUR_INTRO_KEY = '@boring360/tour_intro_seen';
+
+/** The cartoon virtual-tour intro plays the first time Virtual tours opens. */
+export async function loadTourIntroSeen(): Promise<boolean> {
+  return AsyncStorage.getItem(TOUR_INTRO_KEY).then((v) => v === '1', () => true);
+}
+
+export async function saveTourIntroSeen(): Promise<void> {
+  await AsyncStorage.setItem(TOUR_INTRO_KEY, '1').catch(() => {});
+}

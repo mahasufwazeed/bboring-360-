@@ -72,12 +72,13 @@ function PropertyCard({tour, roomScan, open}: {
   );
 }
 
-export function PropertyList({tours, roomScan, open, create, help}: {
+export function PropertyList({tours, roomScan, open, create, help, intro}: {
   tours: Tour[];
   roomScan: (room: Room) => SavedPanoramaItem | undefined;
   open: (tour: Tour) => void;
   create: () => void;
   help: () => void;
+  intro?: () => void;
 }) {
   const [query,setQuery] = useState('');
   const key = query.trim().toLowerCase();
@@ -106,6 +107,11 @@ export function PropertyList({tours, roomScan, open, create, help}: {
         <Text style={s.link}>Virtual tour user manual</Text>
         <Ionicons name="chevron-forward" size={16} color={colors.textSecondary}/>
       </Pressable>
+      {intro && <Pressable accessibilityRole="button" onPress={intro} style={({pressed})=>[s.guide, pressed && s.pressed]}>
+        <Ionicons name="play-circle-outline" size={20} color={colors.accent}/>
+        <Text style={s.link}>How virtual tours work</Text>
+        <Ionicons name="chevron-forward" size={16} color={colors.textSecondary}/>
+      </Pressable>}
     </View>
   );
 }

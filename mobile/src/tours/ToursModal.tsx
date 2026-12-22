@@ -19,6 +19,8 @@ import { deleteTour, loadTours, saveTour, saveFloorPlan } from './storage';
 import { PropertyList } from './PropertyList';
 import { PillButton } from '../components/ui';
 import { TourManual } from './TourManual';
+import { TourIntro } from './TourIntro';
+import { loadTourIntroSeen, saveTourIntroSeen } from '../services/firstRun';
 import { TourViewer } from './TourViewer';
 import { exportTour } from './exportTour';
 
@@ -84,6 +86,15 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
     })();
     return()=>{active=false;};
   },[visible,scans.length]);
+  // First visit: play the cartoon intro once.
+  const [intro,setIntro]=useState(false);
+  useEffect(()=>{
+    if(!visible)return;
+    let live=true;
+    void loadTourIntroSeen().then(seen=>{if(live&&!seen)setIntro(true);});
+    return()=>{live=false;};
+  },[visible]);
+  const closeIntro=(start:boolean)=>{setIntro(false);void saveTourIntroSeen();if(start){setSelected(null);setNewProperty(true);}};
   const tour=tours.find(t=>t.id===selected);
   const floor=tour?.floors.find(f=>f.id===floorId)||tour?.floors[0];
   const room=tour?.rooms.find(r=>r.id===roomId);
@@ -196,6 +207,7 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
         {form==='renameTour'&&<NameForm title="Property name" initial={tour.name} onCancel={()=>setForm(null)} onSave={v=>{change({...tour,name:v});setForm(null);}}/>}
       </View>}
       {manual!==null?<TourManual initial={manual} close={()=>setManual(null)}/>:null}
+      {intro?<TourIntro onDone={closeIntro}/>:null}
       {loadError?<View style={s.content}><Text style={s.error}>{loadError}</Text><Btn label="Close" onPress={onClose}/></View>:loading?<ActivityIndicator style={{margin:20}} color={colors.accent}/>:null}
       {!loadError&&!loading&&page!=='edit'&&tour&&room?<>
         <TourViewer room={previewRoom||room} scan={scan} editing={page==='hotspots'} placing={page==='hotspots'&&(!hotspot||placing)}
@@ -238,7 +250,7 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
           </View>
         ):(
           <PropertyList tours={tours} roomScan={roomScan} open={t=>{open(t);if(!t.rooms.length)setForm('room');}}
-            create={()=>setNewProperty(true)} help={()=>openManual(0)}/>
+            create={()=>setNewProperty(true)} help={()=>openManual(0)} intro={()=>{Keyboard.dismiss();setIntro(true);}}/>
         ):<>
           {section!=='Publish' && <>
           <View style={e.line}>
