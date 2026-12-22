@@ -65,8 +65,8 @@ export function Connections({tour,room,edit,scan,select}:{tour:Tour;room:Room;ed
   </View>;
 }
 
-export function GuestStrip({tour,room,scan,select,show,toggle}:{
-  tour:Tour;room:Room;scan:ScanFor;select:(r:Room)=>void;show:boolean;toggle:()=>void;
+export function GuestStrip({tour,room,scan,select,previous,onReturn,show,toggle}:{
+  tour:Tour;room:Room;scan:ScanFor;select:(r:Room)=>void;previous?:Room;onReturn:()=>void;show:boolean;toggle:()=>void;
 }){
   const [plan,setPlan]=useState(false);
   const [floorId,setFloor]=useState(room.floorId);
@@ -80,8 +80,12 @@ export function GuestStrip({tour,room,scan,select,show,toggle}:{
           <Text style={t.title} numberOfLines={2}>{room.name}</Text>
           <Text style={t.muted}>{tour.floors.find(f=>f.id===room.floorId)?.name}</Text>
         </View>
-        <Pressable accessibilityRole="button" style={t.mapButton} onPress={()=>{setFloor(room.floorId);toggle();}}>
-          <Ionicons name="map-outline" color={colors.accentInk} size={18}/><Text style={t.ink}>Map</Text>
+        {previous&&<Pressable accessibilityRole="button" accessibilityLabel={`Return to ${previous.name}`}
+          style={t.mapButton} onPress={onReturn}>
+          <Ionicons name="arrow-undo" color={colors.accentInk} size={18}/><Text style={t.ink}>Return</Text>
+        </Pressable>}
+        <Pressable accessibilityRole="button" style={previous?t.secondaryMap:t.mapButton} onPress={()=>{setFloor(room.floorId);toggle();}}>
+          <Ionicons name="map-outline" color={previous?colors.accent:colors.accentInk} size={18}/><Text style={previous?t.accent:t.ink}>Map</Text>
         </Pressable>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap:9}}>
@@ -129,6 +133,7 @@ export const t=StyleSheet.create({
   overlay:{...StyleSheet.absoluteFill,backgroundColor:'#001B1280',justifyContent:'flex-end',zIndex:10},
   sheet:{backgroundColor:colors.canvas,maxHeight:'91%',padding:18,paddingBottom:24,borderTopLeftRadius:26,borderTopRightRadius:26,gap:10},
   dock:{paddingHorizontal:16,paddingTop:12,gap:10},
+  secondaryMap:{borderWidth:1,borderColor:colors.accentBorder,borderRadius:25,paddingHorizontal:10,flexDirection:'row',gap:4,alignItems:'center',minHeight:44},
   mapButton:{backgroundColor:colors.accent,borderRadius:25,paddingHorizontal:17,flexDirection:'row',gap:6,alignItems:'center',minHeight:44},
   ink:{color:colors.accentInk,fontWeight:'600',fontSize:15},
   thumb:{borderRadius:13,overflow:'hidden',width:112,borderWidth:2,borderColor:'transparent',backgroundColor:colors.panel},

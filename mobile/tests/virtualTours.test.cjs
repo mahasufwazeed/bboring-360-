@@ -100,8 +100,8 @@ test('offline viewer controller decodes one room at a time and follows cross-flo
   const scene=(id,floorId,target)=>({id,name:id,floorId,x:.5,y:.5,opening:{yawDeg:0,pitchDeg:0,hfov:55},hotspots:[{id:'link',kind:'stairs',label:'Next',yawDeg:0,pitchDeg:0,targetRoomId:target}],tiles:Array.from({length:8},(_,i)=>({x:i,y:0,width:1,height:1})),width:8,height:1});
   let decodes=0;
   const make=()=>({children:[],style:{},textContent:'',classList:{toggle(){}},append(n){this.children.push(n)},replaceChildren(){this.children=[]},setAttribute(){},getContext(){return {drawImage(){}}},toDataURL(){return 'data:image/jpeg;base64,fixture'}});
-  const els=Object.fromEntries(['title','floors','strip','map','view','status','note','plan','planet','reset','tour-data','viewer-template','tiles-a','tiles-b'].map(id=>[id,make()]));
-  els['tour-data'].textContent=JSON.stringify({name:'test',startScene:'a',floors:[{id:'ground',name:'Ground'},{id:'upper',name:'Upper'}],scenes:[scene('a','ground','b'),scene('b','upper','a')]});
+  const els=Object.fromEntries(['title','floors','strip','map','view','status','note','plan','planet','reset','returnRoom','tour-data','viewer-template','tiles-a','tiles-b'].map(id=>[id,make()]));
+  els['tour-data'].textContent=JSON.stringify({name:'test',startScene:'a',floors:[{id:'ground',name:'Ground'},{id:'upper',name:'Upper'}],scenes:[scene('a','ground','b'),{...scene('b','upper','a'),hotspots:[]}]});
   els['viewer-template'].textContent=JSON.stringify(browserTemplate());
   els['tiles-a'].textContent=els['tiles-b'].textContent=JSON.stringify(Array(8).fill('fixture'));
   els.view.contentWindow={};
@@ -109,11 +109,19 @@ test('offline viewer controller decodes one room at a time and follows cross-flo
   const ctx={document:{getElementById:id=>els[id],createElement:make,createElementNS:make},window:{addEventListener:(_,fn)=>{listener=fn}},Image:class{async decode(){decodes++;}}};
   vm.runInNewContext(HTML_RUN.match(/<script>([\s\S]*?)<\/script>/)[1],ctx);
   await new Promise(setImmediate);
+  assert.equal(els.returnRoom.hidden,true);
   assert.equal(decodes,8);assert.equal(els.floors.value,'ground');
   assert.ok(els.view.srcdoc.includes('data:image/jpeg;base64,fixture'));
   listener({source:els.view.contentWindow,data:{type:'tourHotspot',id:'link'}});
   await new Promise(setImmediate);
   assert.equal(decodes,16);assert.equal(els.floors.value,'upper');
+  assert.equal(els.returnRoom.hidden,false);
+  els.strip.children[0].onclick(); // Selecting the same room must not add a step.
+  await new Promise(setImmediate);
+  els.returnRoom.onclick();
+  await new Promise(setImmediate);
+  assert.equal(els.floors.value,'ground');
+  assert.equal(els.returnRoom.hidden,true);
 });
 const {routes,routePoints,tourChecks,tidyFloor}=require('../src/tours/routes.ts');
 test('Office map shows all rooms and merges only reciprocal routes',()=>{

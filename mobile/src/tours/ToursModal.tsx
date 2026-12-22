@@ -67,6 +67,7 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
   };
   const [placing,setPlacing]=useState(false);
   const [hotspot,setHotspot]=useState<Hotspot|null>(null);
+  const [trail,setTrail]=useState<string[]>([]);
   const [showPlan,setShowPlan]=useState(false);
   const [busy,setBusy]=useState(false);
   const [loading,setLoading]=useState(true);
@@ -122,6 +123,7 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
     if(!tour)return;
     const first=tour.rooms.find(r=>r.id===tour.startRoomId&&roomScan(r))||tour.rooms.find(roomScan);
     if(!first){Alert.alert('No ready rooms','Attach a full 360° panorama to at least one room.');return;}
+    setTrail([]);
     chooseRoom(first);setPage('preview');setShowPlan(false);
   };
   const importPlan=async()=>{
@@ -152,12 +154,24 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
     const h={...hotspot,label:hotspot.label.trim(),targetRoomId:hotspot.kind==='info'?undefined:hotspot.targetRoomId,text:hotspot.kind==='info'?hotspot.text?.trim():undefined};
     if(await commit(updateRoom(tour,room.id,{hotspots:[...room.hotspots.filter(x=>x.id!==h.id),h]}))){notify(h.kind==='info'?'Note saved':'Arrow saved');setHotspot(null);setPlacing(false);}
   };
+  // Keep preview history separate from the editor and saved hotspots.
+  const previous=tour?.rooms.find(r=>r.id===trail[trail.length-1]&&roomScan(r));
+  const visit=(next:Room)=>{
+    if(!room||next.id===room.id)return;
+    setTrail(ids=>[...ids,room.id]);
+    chooseRoom(next);
+  };
+  const returnToRoom=()=>{
+    if(!previous)return;
+    setTrail(ids=>ids.slice(0,-1));
+    chooseRoom(previous);
+  };
   const hotspotTap=(h:Hotspot)=>{
     if(page==='hotspots'){if(hotspot||lock.current)return;setNotice('');setHotspot(h);setPlacing(false);return;}
     if(h.kind==='info'){Alert.alert(h.label,h.text||'');return;}
     const target=tour?.rooms.find(r=>r.id===h.targetRoomId);
     if(!target||!roomScan(target)){Alert.alert('Room unavailable','This room’s scan is missing. Reattach it in the editor.');return;}
-    chooseRoom(target);
+    visit(target);
   };
   const place=(a:ViewAngle)=>{if(lock.current)return;setNotice('');setPlacing(false);setHotspot(h=>h?{...h,...a}:{...a,id:newId(),kind:'room',label:'',targetRoomId:undefined});};
   const floorRooms=tour?.rooms.filter(r=>r.floorId===floor?.id)||[];
@@ -176,7 +190,7 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
   };
   const title=page==='hotspots'?'Add navigation':page==='preview'?tour?.name||'Preview':tour?.name||(newProperty?'New property':'Virtual tours');
   const floorTabs=tour?<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chips}>{tour.floors.map(f=><Pressable key={f.id} onPress={()=>{
-    if(page==='preview'){const next=tour.rooms.find(r=>r.floorId===f.id&&roomScan(r));if(next)chooseRoom(next);else Alert.alert('No ready room on this floor');}else chooseFloor(f.id);
+    if(page==='preview'){const next=tour.rooms.find(r=>r.floorId===f.id&&roomScan(r));if(next)visit(next);else Alert.alert('No ready room on this floor');}else chooseFloor(f.id);
   }} accessibilityRole="tab" accessibilityState={{selected:f.id===floor?.id}} style={[s.chip,{minHeight:44,justifyContent:"center",borderRadius:22},f.id===floor?.id&&s.chipOn]}><Text style={[s.btnText,f.id===floor?.id&&{color:colors.accentInk}]}>{f.name}</Text></Pressable>)}</ScrollView>:null;
   if(!visible)return null;
   if(plan && tour && floor && section==='Connect' && page==='edit') {
@@ -215,7 +229,7 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
           onOpening={async a=>{
             if(await commit(updateRoom(tour,room.id,{opening:angle(a)})))notify('Start view saved');
           }}/>
-        {page==='preview'?<GuestStrip tour={tour} room={room} scan={roomScan} select={chooseRoom} show={showPlan} toggle={()=>setShowPlan(v=>!v)}/>:
+        {page==='preview'?<GuestStrip tour={tour} room={room} scan={roomScan} select={visit} previous={previous} onReturn={returnToRoom} show={showPlan} toggle={()=>setShowPlan(v=>!v)}/>:
           hotspot&&!placing?<LinkEditor key={hotspot.id} tour={tour} room={room} point={hotspot} busy={busy}
             change={setHotspot} save={()=>void saveHotspot()} cancel={()=>setHotspot(null)} move={()=>setPlacing(true)}
             remove={async()=>{
