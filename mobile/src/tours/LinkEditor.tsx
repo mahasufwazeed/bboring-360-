@@ -3,7 +3,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWin
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { colors } from '../theme';
 import { PillButton } from '../components/ui';
-import type { Tour, Room, Hotspot } from './model';
+import { arrowDestinations, type Tour, type Room, type Hotspot } from './model';
 
 type Props = {
   tour: Tour; room: Room; point: Hotspot; busy: boolean;
@@ -16,7 +16,7 @@ export function LinkEditor({tour, room, point, busy, change, save, cancel, move,
   const {height} = useWindowDimensions();
   const note = point.kind === 'info';
   const existing = room.hotspots.some(h => h.id === point.id);
-  const destinations = tour.rooms.filter(r=>r.id!==room.id);
+  const destinations = arrowDestinations(tour,room,point.id);
   const target = destinations.find(r=>r.id===point.targetRoomId);
   const ready = !!point.label.trim() && (note ? !!point.text?.trim() : !!target);
   const choose = (r:Room) => change({
@@ -49,7 +49,7 @@ export function LinkEditor({tour, room, point, busy, change, save, cancel, move,
           <Ionicons name={active?'checkmark-circle':'ellipse-outline'} color={active?colors.accent:colors.textMuted} size={23}/>
         </Pressable>;
       })}
-      {!more && !note && !destinations.length && <Text style={s.meta}>Add another room in Rooms to link it here. To leave a note, tap More.</Text>}
+      {!more && !note && !destinations.length && <Text style={s.meta}>{tour.rooms.length<2?'Add another room first.':'No more arrows available. Tap an existing arrow to edit it.'}</Text>}
       {(more || note) && <>
         {more && <View style={[s.row,{flexWrap:'wrap'}]}>
           {(['room','stairs','info'] as const).map(kind=><Pressable key={kind} accessibilityRole="button"

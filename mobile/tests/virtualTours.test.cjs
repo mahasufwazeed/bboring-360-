@@ -180,3 +180,49 @@ test('plan edits stay local until save and preserve scans, links and other floor
   await storage.saveFloorPlan({...draft,floors:[{...a,planUri:undefined},b]},a.id);
   assert.equal((await get()).floors[0].planUri,undefined);
 });
+
+test('two rooms allow only one arrow each way, including stairs and saved duplicates',async()=>{
+  let t=model.createTour('Office','Office');
+  for(const name of ['Lab','Meeting'])t=model.addRoom(t,t.floors[0].id,name);
+  const [a,b]=t.rooms;
+  const marker=(id,targetRoomId,kind='room')=>({id,targetRoomId,kind,label:id,yawDeg:0,pitchDeg:0});
+  a.hotspots=[marker('first',b.id),marker('duplicate',b.id,'stairs'),marker('note',undefined,'info')];
+  b.hotspots=[marker('return',a.id),marker('self',b.id)];
+  await storage.saveTour(t);
+  const saved=(await storage.loadTours()).find(x=>x.id===t.id);
+  assert.deepEqual(saved.rooms[0].hotspots.map(h=>h.id),['first','note']);
+  assert.equal(model.graphEdges(saved).length,2);
+  for(const room of saved.rooms)assert.deepEqual(model.arrowDestinations(saved,room),[]);
+  assert.deepEqual(model.arrowDestinations(saved,saved.rooms[0],'first').map(r=>r.id),[b.id]);
+  assert.deepEqual(model.arrowDestinations(saved,saved.rooms[0],'note'),[]);
+  const removed=model.updateRoom(saved,a.id,{hotspots:[]});
+  assert.equal(model.arrowDestinations(removed,removed.rooms[0]).length,1);
+  await storage.deleteTour(t.id);
+});
+
+test('the floor arrow limit grows with the number of rooms and still permits edits',()=>{
+  let t=model.createTour('Suite','Hotel');
+  for(const name of ['A','B','C'])t=model.addRoom(t,t.floors[0].id,name);
+  const [a,b,c]=t.rooms;
+  const link=r=>({id:model.newId(),kind:'room',targetRoomId:r.id});
+  a.hotspots=[link(b),link(c)];
+  b.hotspots=[link(a)];
+  assert.deepEqual(model.arrowDestinations(t,c),[]);
+  assert.deepEqual(model.arrowDestinations(t,b,b.hotspots[0].id),[a,c]);
+  t=model.addRoom(t,t.floors[0].id,'D');
+  assert.equal(model.arrowDestinations(t,c).length,3);
+});
+
+test('stairs count only on their source floor and adding a room elsewhere does not unlock arrows',()=>{
+  let t=model.addFloor(model.createTour('Villa','Villa'),'Upper');
+  const [ground,upper]=t.floors;
+  t=model.addRoom(t,ground.id,'Lobby');
+  t=model.addRoom(t,upper.id,'Landing');
+  const [a,b]=t.rooms;
+  a.hotspots=[{id:'up',kind:'stairs',targetRoomId:b.id}];
+  t=model.addRoom(t,upper.id,'Suite');
+  assert.deepEqual(model.floorArrowUsage(t,ground.id),{used:1,limit:1});
+  assert.deepEqual(model.floorArrowUsage(t,upper.id),{used:0,limit:2});
+  assert.deepEqual(model.arrowDestinations(t,a),[]);
+  assert.ok(model.arrowDestinations(t,b).includes(a));
+});

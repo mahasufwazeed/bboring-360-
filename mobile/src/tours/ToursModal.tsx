@@ -14,7 +14,7 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { renderAndRelease } from '../utils/imageManip';
 import type { SavedPanoramaItem } from '../types';
 import { newDraftId } from '../services/captureDrafts';
-import { addFloor, addRoom, angle, createTour, eligibleScan, newId, PROPERTY_TYPES, removeFloor, removeRooms, reorder, updateRoom, type Hotspot, type PropertyType, type Room, type Tour, type ViewAngle } from './model';
+import { floorArrowUsage, arrowDestinations, addFloor, addRoom, angle, createTour, eligibleScan, newId, PROPERTY_TYPES, removeFloor, removeRooms, reorder, updateRoom, type Hotspot, type PropertyType, type Room, type Tour, type ViewAngle } from './model';
 import { deleteTour, loadTours, saveTour, saveFloorPlan } from './storage';
 import { PropertyList } from './PropertyList';
 import { PillButton } from '../components/ui';
@@ -149,7 +149,10 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
   const getFloorName=(id:string)=>tour?.floors.find(f=>f.id===id)?.name||'Floor';
   const saveHotspot=async()=>{
     if(!tour||!room||!hotspot||!hotspot.label.trim())return;
-    if(hotspot.kind!=='info'&&(!hotspot.targetRoomId||hotspot.targetRoomId===room.id||!tour.rooms.some(r=>r.id===hotspot.targetRoomId)))return;
+    if(hotspot.kind!=='info'&&!arrowDestinations(tour,room,hotspot.id).some(r=>r.id===hotspot.targetRoomId)){
+      Alert.alert('Arrow unavailable','Choose a room that is not already linked.');
+      return;
+    }
     if(hotspot.kind==='info'&&!hotspot.text?.trim())return;
     const h={...hotspot,label:hotspot.label.trim(),targetRoomId:hotspot.kind==='info'?undefined:hotspot.targetRoomId,text:hotspot.kind==='info'?hotspot.text?.trim():undefined};
     if(await commit(updateRoom(tour,room.id,{hotspots:[...room.hotspots.filter(x=>x.id!==h.id),h]}))){notify(h.kind==='info'?'Note saved':'Arrow saved');setHotspot(null);setPlacing(false);}
@@ -173,7 +176,14 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
     if(!target||!roomScan(target)){Alert.alert('Room unavailable','This room’s scan is missing. Reattach it in the editor.');return;}
     visit(target);
   };
-  const place=(a:ViewAngle)=>{if(lock.current)return;setNotice('');setPlacing(false);setHotspot(h=>h?{...h,...a}:{...a,id:newId(),kind:'room',label:'',targetRoomId:undefined});};
+  const usage=page==='hotspots'&&tour&&room?floorArrowUsage(tour,room.floorId):null;
+  const canAddArrow=!!(page==='hotspots'&&tour&&room&&arrowDestinations(tour,room).length);
+  const place=(a:ViewAngle)=>{
+    if(lock.current)return;
+    setNotice('');
+    setPlacing(false);
+    setHotspot(h=>h?{...h,...a}:{...a,id:newId(),kind:canAddArrow?'room':'info',label:''});
+  };
   const floorRooms=tour?.rooms.filter(r=>r.floorId===floor?.id)||[];
   const previewRoom=page==='preview'&&room&&tour
     ? {...room,hotspots:room.hotspots.filter(h=>h.kind==='info'||tour.rooms.some(r=>r.id===h.targetRoomId&&roomScan(r)))}
@@ -238,11 +248,12 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
               }
             }}/>:
           <View style={{alignItems:'center',gap:6,padding:16}}>
+            {usage&&!placing&&<Text style={s.meta}>{getFloorName(room.floorId)} · {usage.used}/{usage.limit} arrows</Text>}
             <Text accessibilityLiveRegion="polite" style={{color:notice?colors.accent:colors.textPrimary,fontWeight:'700',fontSize:18,textAlign:'center'}}>
-              {notice|| (placing?'Tap the new spot.':'Tap a doorway to add an arrow.')}
+              {notice|| (placing?'Tap the new spot.':canAddArrow?'Tap a doorway to add an arrow.':tour.rooms.length<2?'Add another room to link it.':usage&&usage.used>=usage.limit?'Floor arrow limit reached.':'All destinations linked.')}
             </Text>
             {placing?<Btn label="Cancel" onPress={()=>setPlacing(false)}/>:<Text style={[s.meta,{textAlign:'center'}]}>
-              {room.hotspots.length?'Drag to look around. Tap an arrow to edit it.':'Drag to look around.'}
+              {!canAddArrow?'Tap a marker to edit it or an empty spot to add a note.':room.hotspots.length?'Drag to look around. Tap an arrow to edit it.':'Drag to look around.'}
             </Text>}
           </View>}
       </>:!loadError&&!loading?<ScrollView key={tour ? tour.id+section+(form==='floor'||form==='room'?form:'') : (newProperty?'create':'list')} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">

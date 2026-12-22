@@ -25,6 +25,37 @@ export function addRoom(tour: Tour, floorId: string, name: string): Tour {
   const room: Room = { id: newId(), name: name.trim(), floorId, opening: angle({yawDeg:0,pitchDeg:0}), hotspots: [], x: 0.17 + (i % 3) * 0.33, y: 0.16 + (Math.floor(i / 3) % 4) * 0.22 };
   return { ...tour, rooms: [...tour.rooms, room], startRoomId: tour.startRoomId ?? room.id };
 }
+// A door and stairs to the same destination count as one route. Notes are independent.
+export function uniqueArrows(tour: Tour): Tour {
+  return {...tour, rooms: tour.rooms.map(room => {
+    const seen = new Set<string>();
+    const hotspots = room.hotspots.filter(h => {
+      if (h.kind === 'info') return true;
+      const id = h.targetRoomId;
+      if (!id) return true;
+      if (id === room.id || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    return hotspots.length === room.hotspots.length ? room : {...room, hotspots};
+  })};
+}
+
+// Charge stairs to the floor where the marker is placed.
+export function floorArrowUsage(tour: Tour, floorId: string) {
+  const rooms = tour.rooms.filter(r => r.floorId === floorId);
+  const used = rooms.reduce((n, r) => n + r.hotspots.filter(h => h.kind !== 'info' && h.targetRoomId).length, 0);
+  return {used, limit: rooms.length};
+}
+
+export function arrowDestinations(tour: Tour, room: Room, editingId?: string): Room[] {
+  const editingArrow = room.hotspots.some(h => h.id === editingId && h.kind !== 'info' && h.targetRoomId);
+  const {used, limit} = floorArrowUsage(tour, room.floorId);
+  if (!editingArrow && used >= limit) return [];
+  const linked = new Set(room.hotspots.filter(h => h.kind !== 'info' && h.id !== editingId).map(h => h.targetRoomId));
+  return tour.rooms.filter(r => r.id !== room.id && !linked.has(r.id));
+}
+
 export function updateRoom(tour: Tour, id: string, update: Partial<Room>): Tour {
   return { ...tour, rooms: tour.rooms.map(r => r.id === id ? { ...r, ...update, id } : r) };
 }
