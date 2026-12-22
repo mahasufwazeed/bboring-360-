@@ -181,7 +181,7 @@ test('plan edits stay local until save and preserve scans, links and other floor
   assert.equal((await get()).floors[0].planUri,undefined);
 });
 
-test('two rooms allow only one arrow each way, including stairs and saved duplicates',async()=>{
+test('preserve distinct legacy arrows above the cap while removing duplicates and self-links',async()=>{
   let t=model.createTour('Office','Office');
   for(const name of ['Lab','Meeting'])t=model.addRoom(t,t.floors[0].id,name);
   const [a,b]=t.rooms;
@@ -196,7 +196,9 @@ test('two rooms allow only one arrow each way, including stairs and saved duplic
   assert.deepEqual(model.arrowDestinations(saved,saved.rooms[0],'first').map(r=>r.id),[b.id]);
   assert.deepEqual(model.arrowDestinations(saved,saved.rooms[0],'note'),[]);
   const removed=model.updateRoom(saved,a.id,{hotspots:[]});
-  assert.equal(model.arrowDestinations(removed,removed.rooms[0]).length,1);
+  assert.deepEqual(model.arrowDestinations(removed,removed.rooms[0]),[]);
+  const cleared=model.updateRoom(removed,b.id,{hotspots:[]});
+  assert.equal(model.arrowDestinations(cleared,cleared.rooms[0]).length,1);
   await storage.deleteTour(t.id);
 });
 
@@ -206,9 +208,9 @@ test('the floor arrow limit grows with the number of rooms and still permits edi
   const [a,b,c]=t.rooms;
   const link=r=>({id:model.newId(),kind:'room',targetRoomId:r.id});
   a.hotspots=[link(b),link(c)];
-  b.hotspots=[link(a)];
+  assert.deepEqual(model.floorArrowUsage(t,a.floorId),{used:2,limit:2});
   assert.deepEqual(model.arrowDestinations(t,c),[]);
-  assert.deepEqual(model.arrowDestinations(t,b,b.hotspots[0].id),[a,c]);
+  assert.deepEqual(model.arrowDestinations(t,a,a.hotspots[0].id),[b]);
   t=model.addRoom(t,t.floors[0].id,'D');
   assert.equal(model.arrowDestinations(t,c).length,3);
 });
@@ -219,10 +221,29 @@ test('stairs count only on their source floor and adding a room elsewhere does n
   t=model.addRoom(t,ground.id,'Lobby');
   t=model.addRoom(t,upper.id,'Landing');
   const [a,b]=t.rooms;
+  assert.deepEqual(model.arrowDestinations(t,a),[]);
+  t=model.addRoom(t,ground.id,'Kitchen');
+  assert.ok(model.arrowDestinations(t,a).includes(b));
   a.hotspots=[{id:'up',kind:'stairs',targetRoomId:b.id}];
   t=model.addRoom(t,upper.id,'Suite');
   assert.deepEqual(model.floorArrowUsage(t,ground.id),{used:1,limit:1});
-  assert.deepEqual(model.floorArrowUsage(t,upper.id),{used:0,limit:2});
+  assert.deepEqual(model.floorArrowUsage(t,upper.id),{used:0,limit:1});
   assert.deepEqual(model.arrowDestinations(t,a),[]);
   assert.ok(model.arrowDestinations(t,b).includes(a));
+});
+
+test('each floor reserves one room independently of the tour start',()=>{
+  let t=model.addFloor(model.createTour('Office','Office'),'Upper');
+  const [ground,upper]=t.floors;
+  t=model.addRoom(t,ground.id,'Lobby');
+  for(let n=0;n<=5;n++){
+    if(n)t=model.addRoom(t,upper.id,'Office '+n);
+    assert.deepEqual(model.floorArrowUsage(t,upper.id),{used:0,limit:Math.max(0,n-1)});
+  }
+  const [,first,second]=t.rooms;
+  first.hotspots=[{id:'info',kind:'info'},{id:'door',kind:'room',targetRoomId:second.id}];
+  assert.deepEqual(model.floorArrowUsage(t,upper.id),{used:1,limit:4});
+  const options=model.arrowDestinations(t,first);
+  assert.ok(!options.includes(first)&&!options.includes(second)&&options.includes(t.rooms[0]));
+  assert.deepEqual(model.floorArrowUsage(t,ground.id),{used:0,limit:0});
 });

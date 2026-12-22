@@ -250,7 +250,7 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
           <View style={{alignItems:'center',gap:6,padding:16}}>
             {usage&&!placing&&<Text style={s.meta}>{getFloorName(room.floorId)} · {usage.used}/{usage.limit} arrows</Text>}
             <Text accessibilityLiveRegion="polite" style={{color:notice?colors.accent:colors.textPrimary,fontWeight:'700',fontSize:18,textAlign:'center'}}>
-              {notice|| (placing?'Tap the new spot.':canAddArrow?'Tap a doorway to add an arrow.':tour.rooms.length<2?'Add another room to link it.':usage&&usage.used>=usage.limit?'Floor arrow limit reached.':'All destinations linked.')}
+              {notice|| (placing?'Tap the new spot.':canAddArrow?'Tap a doorway to add an arrow.':usage?.limit===0?'Add another room on this floor.':usage&&usage.used>=usage.limit?'Floor arrow limit reached.':'All destinations linked.')}
             </Text>
             {placing?<Btn label="Cancel" onPress={()=>setPlacing(false)}/>:<Text style={[s.meta,{textAlign:'center'}]}>
               {!canAddArrow?'Tap a marker to edit it or an empty spot to add a note.':room.hotspots.length?'Drag to look around. Tap an arrow to edit it.':'Drag to look around.'}

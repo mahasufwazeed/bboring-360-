@@ -45,7 +45,8 @@ export function uniqueArrows(tour: Tour): Tour {
 export function floorArrowUsage(tour: Tour, floorId: string) {
   const rooms = tour.rooms.filter(r => r.floorId === floorId);
   const used = rooms.reduce((n, r) => n + r.hotspots.filter(h => h.kind !== 'info' && h.targetRoomId).length, 0);
-  return {used, limit: rooms.length};
+  // Each floor starts with one room, even when the tour starts elsewhere.
+  return {used, limit: Math.max(0, rooms.length - 1)};
 }
 
 export function arrowDestinations(tour: Tour, room: Room, editingId?: string): Room[] {
