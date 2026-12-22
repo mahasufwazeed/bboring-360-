@@ -1,8 +1,9 @@
+import type { RoomIcon } from './markerIcons';
 /** Local virtual-tour schema. Images remain owned by the existing scan Library. */
 export type PropertyType = 'Villa' | 'Hotel' | 'Resort' | 'Apartment' | 'Building' | 'Office' | 'Other';
 export type ViewAngle = { yawDeg: number; pitchDeg: number; hfov?: number };
 export type Hotspot = ViewAngle & { id: string; kind: 'room' | 'stairs' | 'info'; label: string; targetRoomId?: string; text?: string };
-export type Room = { id: string; name: string; floorId: string; scanId?: string; captureDraftId?: string; captureJobId?: string; opening: ViewAngle; hotspots: Hotspot[]; x: number; y: number };
+export type Room = { icon?: RoomIcon; id: string; name: string; floorId: string; scanId?: string; captureDraftId?: string; captureJobId?: string; opening: ViewAngle; hotspots: Hotspot[]; x: number; y: number };
 export type Floor = { id: string; name: string; planUri?: string };
 export type Tour = { id: string; name: string; propertyType: PropertyType; createdAt: number; updatedAt: number; floors: Floor[]; rooms: Room[]; startRoomId?: string };
 export const PROPERTY_TYPES: PropertyType[] = ['Villa', 'Hotel', 'Resort', 'Apartment', 'Building', 'Office', 'Other'];
@@ -19,12 +20,44 @@ export function createTour(name: string, propertyType: PropertyType): Tour {
 export function addFloor(tour: Tour, name: string): Tour {
   return { ...tour, floors: [...tour.floors, { id: newId(), name: name.trim() }] };
 }
-export function addRoom(tour: Tour, floorId: string, name: string): Tour {
+export function addRoom(tour: Tour, floorId: string, name: string, icon: RoomIcon = 'door'): Tour {
   if (!tour.floors.some(f => f.id === floorId)) return tour;
   const i = tour.rooms.filter(r => r.floorId === floorId).length;
-  const room: Room = { id: newId(), name: name.trim(), floorId, opening: angle({yawDeg:0,pitchDeg:0}), hotspots: [], x: 0.17 + (i % 3) * 0.33, y: 0.16 + (Math.floor(i / 3) % 4) * 0.22 };
+  const room: Room = { icon, id: newId(), name: name.trim(), floorId, opening: angle({yawDeg:0,pitchDeg:0}), hotspots: [], x: 0.17 + (i % 3) * 0.33, y: 0.16 + (Math.floor(i / 3) % 4) * 0.22 };
   return { ...tour, rooms: [...tour.rooms, room], startRoomId: tour.startRoomId ?? room.id };
 }
+// A door and stairs to the same destination count as one route. Notes are independent.
+export function uniqueArrows(tour: Tour): Tour {
+  return {...tour, rooms: tour.rooms.map(room => {
+    const seen = new Set<string>();
+    const hotspots = room.hotspots.filter(h => {
+      if (h.kind === 'info') return true;
+      const id = h.targetRoomId;
+      if (!id) return true;
+      if (id === room.id || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    return hotspots.length === room.hotspots.length ? room : {...room, hotspots};
+  })};
+}
+
+// Charge stairs to the floor where the marker is placed.
+export function floorArrowUsage(tour: Tour, floorId: string) {
+  const rooms = tour.rooms.filter(r => r.floorId === floorId);
+  const used = rooms.reduce((n, r) => n + r.hotspots.filter(h => h.kind !== 'info' && h.targetRoomId).length, 0);
+  // Each floor starts with one room, even when the tour starts elsewhere.
+  return {used, limit: Math.max(0, rooms.length - 1)};
+}
+
+export function arrowDestinations(tour: Tour, room: Room, editingId?: string): Room[] {
+  const editingArrow = room.hotspots.some(h => h.id === editingId && h.kind !== 'info' && h.targetRoomId);
+  const {used, limit} = floorArrowUsage(tour, room.floorId);
+  if (!editingArrow && used >= limit) return [];
+  const linked = new Set(room.hotspots.filter(h => h.kind !== 'info' && h.id !== editingId).map(h => h.targetRoomId));
+  return tour.rooms.filter(r => r.id !== room.id && !linked.has(r.id));
+}
+
 export function updateRoom(tour: Tour, id: string, update: Partial<Room>): Tour {
   return { ...tour, rooms: tour.rooms.map(r => r.id === id ? { ...r, ...update, id } : r) };
 }
@@ -53,4 +86,18 @@ export function reachableRooms(tour: Tour, start: string): Set<string> {
 }
 export function eligibleScan(scan: { isPartial: boolean; isFull360?: boolean; haov?: number; vaov?: number }) {
   return !scan.isPartial && scan.isFull360 !== false && (scan.haov == null || scan.haov >= 355) && (scan.vaov == null || scan.vaov >= 178);
+}
+
+// Resolve icons at display time so editing a destination updates incoming links.
+// Old tours have no icon. Their door and staircase markers keep their meaning.
+export function destinationIcon(target: Room | undefined, stairs: boolean): RoomIcon {
+  if (target?.icon === 'lift' || target?.icon === 'hallway' || target?.icon === 'stairs') return target.icon;
+  return stairs ? 'stairs' : 'door';
+}
+
+export function viewerRoom(tour: Tour, room: Room) {
+  return {...room, hotspots:room.hotspots.map(h=>({
+    ...h, displayIcon:h.kind==='info' ? 'info' as const :
+      destinationIcon(tour.rooms.find(r=>r.id===h.targetRoomId),h.kind==='stairs'),
+  }))};
 }

@@ -25,6 +25,8 @@ from scipy.optimize import least_squares
 from scipy.sparse import lil_matrix
 from scipy.spatial.transform import Rotation
 
+from . import poses
+
 SIGMA_MATCH_RAD = 0.0025
 SIGMA_AXIS_RAD = math.radians(3.0)
 SIGMA_ROLL_RAD = math.radians(5.0)
@@ -187,6 +189,125 @@ def reseed_drifted(R_prior: list[np.ndarray | None], f: list[float], sizes: list
         for j, _ in best_agree:
             passes[j] += 1
     return out, {"reseeded_frames": {int(k): v for k, v in done.items()}}
+
+
+# Closing the ring. The gyro heading can drift by 13-29 deg over the ten columns, which all lands between
+# the last column and the first. Every pair across that join then misses the prior gate and is dropped for
+# good, and the same object is drawn twice there (prod b7f9f7ca47ca, df7f42b47a56, b3215d502e73).
+# reseed_drifted cannot help: it moves one frame at a time, and here the error is spread over the ring.
+RING_VOTE_MAX_YAW_DEG = 45.0    # repeated wall patterns vote 55-63 deg
+RING_VOTE_MAX_TILT_DEG = 6.0    # heading drift is a turn about the vertical
+RING_VOTE_MAX_FIT_DEG = 1.0
+RING_STRONG_MIN_INLIERS = 40    # a "strong" pair: many matches that fit a near-vertical turn closely
+RING_STRONG_MAX_TILT_DEG = 4.0
+RING_STRONG_MAX_FIT_DEG = 0.5
+RING_BROKEN_DEG = 3.0           # strong pair left this far apart by the solution = broken
+# 18 archived captures: 0-3 broken strong pairs on sound ones, 5-7 on the four that are visibly off.
+RING_MIN_BROKEN = 4
+RING_MIN_GAIN = 3               # the new solution must repair this many and agree with this many more pairs
+RING_MAX_PITCH_DEG = 50.0       # floor and ceiling shots are not part of the ring
+RING_AGREE_DEG = 3.0            # a vote counts for a ring when it is closer than this
+# The turns between columns add up to a full circle only at the right focal length. At the phone's reported
+# one they can miss it by 20 deg (5e13fcecf24b), and a robust solve then dumps all of that on the weakest
+# step: closed at the join, newly broken somewhere else. So the focal scale is searched together with the turns.
+RING_FOCAL_GRID = np.arange(0.94, 1.0801, 0.01)
+
+
+def _unit_rays(pts: np.ndarray, size: tuple[int, int], f: float, dist: tuple[float, float] = (0.0, 0.0)) -> np.ndarray:
+    return poses.pixel_rays(pts, poses.K_matrix(f, *size), dist)
+
+
+def _ring_votes(R_prior, f, sizes, matches) -> list[tuple[int, int, float, float, bool]]:
+    """(i, j, turn in deg that i's heading needs relative to j's, weight, strong) for each usable pair."""
+    votes = []
+    for i, j, pi, pj in matches:
+        if len(pi) < RESEED_MIN_INLIERS or R_prior[i] is None or R_prior[j] is None:
+            continue
+        C, fit = _pair_correction(_unit_rays(pi, sizes[i], f[i]), _unit_rays(pj, sizes[j], f[j]),
+                                  R_prior[i], R_prior[j])
+        rv = np.degrees(Rotation.from_matrix(C).as_rotvec())
+        tilt = math.hypot(rv[0], rv[2])
+        if fit < RING_VOTE_MAX_FIT_DEG and tilt < RING_VOTE_MAX_TILT_DEG and abs(rv[1]) < RING_VOTE_MAX_YAW_DEG:
+            strong = (len(pi) >= RING_STRONG_MIN_INLIERS and fit < RING_STRONG_MAX_FIT_DEG
+                      and tilt < RING_STRONG_MAX_TILT_DEG)
+            votes.append((i, j, float(rv[1]), min(len(pi), MAX_PTS_PER_PAIR) / MAX_PTS_PER_PAIR, strong))
+    return votes
+
+
+def _ring_offsets(n: int, votes: list) -> tuple[np.ndarray, float]:
+    """Heading correction per frame (deg) that satisfies all pairs together, the ones across the join
+    included, and how much agreement it found. Robust least squares, tightened in steps so false pairs
+    lose their say."""
+    I, J = np.array([v[0] for v in votes]), np.array([v[1] for v in votes])
+    turn, w0 = np.array([v[2] for v in votes]), np.sqrt([v[3] for v in votes])
+    A = np.zeros((len(votes), n))
+    A[np.arange(len(votes)), I] = 1.0
+    A[np.arange(len(votes)), J] = -1.0
+    w, off = w0, np.zeros(n)
+    for tol, power in ((8.0, 1), (4.0, 2), (2.0, 2)):
+        for _ in range(15):
+            Aw = A * w[:, None]
+            off = np.linalg.solve(Aw.T @ A + 1e-3 * np.eye(n), Aw.T @ turn)
+            w = w0 / np.maximum(1.0, np.abs(A @ off - turn) / tol) ** power
+    miss = np.abs(A @ off - turn) / RING_AGREE_DEG
+    agreement = float((w0 ** 2 * np.maximum(0.0, 1.0 - miss ** 2)).sum())
+    return off - np.median(off), agreement
+
+
+def _pair_errors(Rs, f, sizes, matches, fs: float, dist) -> dict[tuple[int, int], float]:
+    """Median angle (deg) between each pair's matched world rays under a solution."""
+    out = {}
+    for i, j, pi, pj in matches:
+        if len(pi) < 8:
+            continue
+        wi = _unit_rays(pi, sizes[i], f[i] * fs, dist) @ Rs[i].T
+        wj = _unit_rays(pj, sizes[j], f[j] * fs, dist) @ Rs[j].T
+        out[(i, j)] = float(np.median(np.degrees(np.arccos(np.clip((wi * wj).sum(1), -1, 1)))))
+    return out
+
+
+def close_ring(solution, R_prior: list[np.ndarray | None], f: list[float], sizes: list[tuple[int, int]],
+               matches: list[tuple[int, int, np.ndarray, np.ndarray]], **ba_args):
+    """Check a bundle_adjust solution and, when it left several strong pairs broken, solve again from
+    headings corrected round the whole ring. Returns (solution, stats). The first solution is returned
+    untouched unless the second repairs at least RING_MIN_GAIN strong pairs, agrees with at least
+    RING_MIN_GAIN more pairs overall AND loses no more pairs round the ring than it repairs (a few pairs
+    always change sides: near objects, or pairs that only fitted the open ring).
+    2026-12-20, 15 sound captures x 6 kinds of added drift: 3 or more pairs misplaced in 60 of 90 cases
+    without this, 13 with it, none made worse. R_prior: the gyro priors before reseed_drifted."""
+    strong = [(i, j) for i, j, _, _, s in _ring_votes(R_prior, f, sizes, matches) if s]
+
+    def judge(sol):
+        err = _pair_errors(sol[0], f, sizes, matches, sol[1], sol[2])
+        return sum(err[k] > RING_BROKEN_DEG for k in strong), sum(e < PAIR_REJECT_DEG for e in err.values()), err
+
+    broken, agree, err = judge(solution)
+    info = {"strong_pairs": len(strong), "broken": broken, "pairs_agreeing": agree, "applied": False}
+    if broken < RING_MIN_BROKEN:
+        return solution, {"ring_closure": info}
+    best = None
+    for g in RING_FOCAL_GRID:
+        votes = _ring_votes(R_prior, [x * g for x in f], sizes, matches)
+        if votes:
+            off, agreement = _ring_offsets(len(R_prior), votes)
+            if best is None or agreement > best[0]:
+                best = (agreement, off, float(g))
+    if best is None:
+        return solution, {"ring_closure": info}
+    _, off, g = best
+    turned = [None if R is None else poses.rot_y(math.radians(a)) @ R for a, R in zip(off, R_prior)]
+    turned, _ = reseed_drifted(turned, f, sizes, matches)
+    second = bundle_adjust([R if R is not None else np.eye(3) for R in turned], f, sizes, matches, turned, **ba_args)
+    broken2, agree2, err2 = judge(second)
+    level = [R is not None and abs(R[1, 2]) < math.sin(math.radians(RING_MAX_PITCH_DEG)) for R in R_prior]
+    newly = [(i, j) for (i, j), e in err.items()
+             if e < PAIR_REJECT_DEG and err2[(i, j)] > RING_BROKEN_DEG and level[i] and level[j]]
+    info.update(broken_after=broken2, pairs_agreeing_after=agree2, newly_broken=len(newly),
+                max_turn_deg=round(float(np.abs(off).max()), 1), ring_focal_scale=round(g, 2))
+    if broken - broken2 >= max(RING_MIN_GAIN, len(newly)) and agree2 - agree >= RING_MIN_GAIN:
+        info["applied"] = True
+        return second, {"ring_closure": info}
+    return solution, {"ring_closure": info}
 
 
 def priors_have_roll(priors: list) -> bool:

@@ -1,6 +1,6 @@
 import { applyPlan } from './planDraft';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { eligibleScan, type Tour } from './model';
+import { uniqueArrows, eligibleScan, type Tour } from './model';
 import type { SavedPanoramaItem } from '../types';
 const KEY = '@boring360/virtual_tours_v1';
 let queue: Promise<unknown> = Promise.resolve();
@@ -11,7 +11,7 @@ async function read(): Promise<Tour[]> {
   if (!Array.isArray(data) || data.some(t => !t || typeof t.id !== 'string' || !Array.isArray(t.floors) || !Array.isArray(t.rooms))) {
     throw new Error('Tour storage is invalid. No data was overwritten.');
   }
-  return data as Tour[];
+  return (data as Tour[]).map(uniqueArrows);
 }
 export async function loadTours(): Promise<Tour[]> { await queue.catch(() => {}); return read(); }
 function transact(fn: (tours: Tour[]) => Tour[] | Promise<Tour[]>): Promise<Tour[]> {
@@ -24,7 +24,7 @@ function transact(fn: (tours: Tour[]) => Tour[] | Promise<Tour[]>): Promise<Tour
   return next;
 }
 export function saveTour(tour: Tour): Promise<Tour[]> {
-  return transact(tours => [{ ...tour, updatedAt: Date.now() }, ...tours.filter(t => t.id !== tour.id)]);
+  return transact(tours => [{ ...uniqueArrows(tour), updatedAt: Date.now() }, ...tours.filter(t => t.id !== tour.id)]);
 }
 export function deleteTour(id: string): Promise<Tour[]> { return transact(tours => tours.filter(t => t.id !== id)); }
 /** Completion is keyed by the existing persisted capture draft/job, not the active screen. */

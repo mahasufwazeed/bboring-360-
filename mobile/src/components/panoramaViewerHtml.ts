@@ -1,3 +1,4 @@
+import { iconPaths } from '../tours/markerIcons';
 import { colors } from '../theme';
 import { LAB_UI } from '../config/variant';
 import { TOUR_PROJECTION_JS } from '../tours/projection';
@@ -90,10 +91,8 @@ export function buildViewerHtml(
     /* Hotspots: a small white ring where a door/stair/info point is; the name only shows when the
        point is near the middle of the view (or on hover), so labels don't cover the room. */
     .tour-hotspot { position: absolute; left: 0; top: 0; width: 44px; height: 44px; margin: -22px 0 0 -22px; padding: 0; border: 0; background: transparent; pointer-events: auto; cursor: pointer; -webkit-tap-highlight-color: transparent; will-change: transform; }
-    .tour-hotspot .ring { position:absolute; inset:1px; border-radius:50%; border:2px solid #a6ea3f; background:rgba(7,48,33,.93); box-shadow:0 2px 10px #0006; display:flex; align-items:center; justify-content:center; color:#baff58; font:700 22px/1 system-ui,sans-serif; transition:transform .15s ease; }
-    .tour-room .ring::after { content:'↑'; font-size:24px; }
-    .tour-info .ring { font-family: Georgia, serif; font-style: italic; font-size: 15px; }
-    .tour-hotspot:hover .ring, .tour-hotspot:active .ring { transform: scale(1.12); background: #185339; }
+    .tour-hotspot .ring { position:absolute; inset:1px; border-radius:50%; border:2px solid currentColor; background:transparent; display:grid; place-items:center; color:#baff58; filter:drop-shadow(0 1px 2px #001b12) drop-shadow(0 0 1px #001b12); transition:transform .15s ease; }
+    .tour-hotspot:hover .ring, .tour-hotspot:active .ring { transform:scale(1.1); }
     .tour-hotspot .tip { position: absolute; left: 50%; top: calc(100% + 3px); transform: translateX(-50%); background: rgba(5,40,27,.94); color: #fff; font: 600 12px/1.2 system-ui,sans-serif; padding: 6px 10px; border-radius: 14px; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .2s ease; pointer-events: none; }
     .tour-hotspot:hover .tip, .tour-hotspot.near .tip { opacity: 1; }
     /* Walk arrow lying on the floor in front of the viewer, pointing toward its door. */
@@ -292,16 +291,44 @@ export function buildViewerHtml(
       // Room-to-room transition state: the door last tapped (to walk toward it), hotspots that
       // arrive while a transition runs, and the outgoing room's texture while it fades out.
       var lastTap = null, transitioning = false, pendingHotspots = null, fade = null, goSeq = 0;
+      var returnPosition = null;
+      // Translate the entry button's screen position into the new room's panorama.
+      function anchorReturn(points) {
+        var w = canvas.clientWidth, h = canvas.clientHeight, o = CFG.tour.opening;
+        if (!w || !h) return points;
+        var view = {yaw:o.yawDeg, pitch:o.pitchDeg, hfov:o.hfov || CFG.initialHfov, stereo:0};
+        var x = (returnPosition ? returnPosition.x : .5) * w;
+        var y = (returnPosition ? returnPosition.y : .5) * h;
+        var occupied = points.filter(function(p){return !p.previewReturn;}).map(function(p){
+          return tourProject(p.yawDeg,p.pitchDeg,view,w,h);
+        });
+        // Prefer the tapped location, then nearby clear space around other doors.
+        var best = null, score = -1;
+        for (var offset of [0,-84,84,-168,168]) {
+          for (var dx of [0,-100,100]) {
+            var ax = Math.max(48,Math.min(w-48,x+dx)), ay = Math.max(30,Math.min(h-110,y+offset));
+            var clearance = occupied.reduce(function(d,p){
+              return p ? Math.min(d,Math.hypot((p.x-ax)/100,(p.y-ay)/82)) : d;
+            },1);
+            if (clearance > score) { best = tourUnproject(ax,ay,view,w,h); score = clearance; }
+            if (score >= 1) break;
+          }
+          if (score >= 1) break;
+        }
+        return points.map(function(p){return p.previewReturn ? Object.assign({},p,best) : p;});
+      }
+      var markerPaths = ${JSON.stringify(iconPaths)};
       var ARROW_SVG = '<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M8 32 L32 9 L56 32" fill="none" stroke="rgba(0,0,0,.35)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 32 L32 9 L56 32" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
       window.__tourSetHotspots = function(hotspots) {
         if (!CFG.tour) return;
         if (transitioning) { pendingHotspots = hotspots || []; return; }
         tourLayer.replaceChildren(); tourButtons = [];
-        (hotspots || []).forEach(function(h) {
+        anchorReturn(hotspots || []).forEach(function(h) {
           var go = function(e) {
             e.stopPropagation();
             if (h.kind !== 'info') {
-              lastTap = { yawDeg: h.yawDeg, pitchDeg: h.pitchDeg, t: performance.now() };
+              var rect = e.currentTarget.getBoundingClientRect();
+              lastTap = { position:{x:(rect.left+rect.width/2)/canvas.clientWidth,y:(rect.top+rect.height/2)/canvas.clientHeight}, yawDeg: h.yawDeg, pitchDeg: h.pitchDeg, t: performance.now() };
               // Viewing (not editing): start stepping toward the door now, while the app loads the
               // next room.
               if (!showLabels && !placing && !transitioning) startApproach(h.yawDeg, h.pitchDeg);
@@ -313,15 +340,34 @@ export function buildViewerHtml(
           button.className = 'tour-hotspot tour-' + kind; button.type = 'button'; button.style.display = 'none';
           button.setAttribute('aria-label', h.label);
           var ring = document.createElement('span'); ring.className = 'ring';
-          ring.textContent = kind === 'info' ? 'i' : kind === 'stairs' ? '↕' : '';
+          var icon = kind === 'info' ? 'info' :
+            ['door','stairs','lift','hallway'].indexOf(h.displayIcon) >= 0 ? h.displayIcon :
+            kind === 'stairs' ? 'stairs' : 'door';
+          button.setAttribute('data-icon',icon);
+          var svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+          svg.setAttribute('viewBox','0 0 24 24');
+          svg.setAttribute('width','26'); svg.setAttribute('height','26');
+          svg.setAttribute('aria-hidden','true');
+          var path = document.createElementNS(svg.namespaceURI,'path');
+          path.setAttribute('d',h.previewReturn ? 'M9 5L3 11L9 17M3 11H14Q21 11 21 19' : markerPaths[icon]);
+          path.setAttribute('stroke','currentColor'); path.setAttribute('fill','none');
+          path.setAttribute('stroke-width','2'); path.setAttribute('stroke-linecap','round');
+          path.setAttribute('stroke-linejoin','round');
+          svg.appendChild(path); ring.appendChild(svg);
           var tip = document.createElement('span'); tip.className = 'tip'; tip.textContent = h.label;
+          if (h.previewReturn) {
+            ring.style.background = 'rgba(5,40,27,.85)';
+            tip.style.opacity = '1';
+            tip.style.pointerEvents = 'auto';
+            tip.style.maxWidth = '140px';
+          }
           button.appendChild(ring); button.appendChild(tip);
           button.addEventListener('click', go);
           tourLayer.appendChild(button);
           // A floor arrow for doors and stairs at about eye level; a point already on the floor
           // needs none.
           var arrow = null;
-          if (kind !== 'info' && h.pitchDeg > -30) {
+          if (!h.previewReturn && kind !== 'info' && h.pitchDeg > -30) {
             arrow = document.createElement('button');
             arrow.className = 'tour-arrow'; arrow.type = 'button'; arrow.style.display = 'none';
             arrow.setAttribute('aria-label', 'Go to ' + h.label);
@@ -354,7 +400,8 @@ export function buildViewerHtml(
           }
           if (entry.arrow) {
             // Two points on the floor along the door's direction give the arrow's on-screen heading.
-            var a0 = arrowsOn ? tourProject(entry.h.yawDeg, arrowPitch, state, w, h) : null;
+            // Keep the walk cue only when its destination icon is outside the view.
+            var a0 = arrowsOn && !visible ? tourProject(entry.h.yawDeg, arrowPitch, state, w, h) : null;
             var a1 = a0 ? tourProject(entry.h.yawDeg, arrowPitch + 5, state, w, h) : null;
             var av = a0 && a1 && a0.x>=-40 && a0.x<=w+40 && a0.y>=-40 && a0.y<=h+40;
             entry.arrow.style.display = av ? 'block' : 'none';
@@ -887,6 +934,7 @@ export function buildViewerHtml(
         var seq = ++goSeq;
         upgradeSeq++;
         var tap = lastTap && performance.now() - lastTap.t < 4000 ? lastTap : null;
+        returnPosition = tap && tap.position;
         lastTap = null;
         transitioning = true;
         pendingHotspots = (tourCfg && tourCfg.hotspots) || [];
