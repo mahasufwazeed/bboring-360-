@@ -1,3 +1,5 @@
+import { MarkerIcon, RoomIconPicker } from './MarkerIcon';
+import type { RoomIcon } from './markerIcons';
 import { PlanEditor } from './PlanEditor';
 import { LinkEditor } from './LinkEditor';
 import { CheckPanel, Sections, Switcher, Connections, GuestStrip, t, type Section } from './TourPanels';
@@ -14,7 +16,7 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { renderAndRelease } from '../utils/imageManip';
 import type { SavedPanoramaItem } from '../types';
 import { newDraftId } from '../services/captureDrafts';
-import { floorArrowUsage, arrowDestinations, addFloor, addRoom, angle, createTour, eligibleScan, newId, PROPERTY_TYPES, removeFloor, removeRooms, reorder, updateRoom, type Hotspot, type PropertyType, type Room, type Tour, type ViewAngle } from './model';
+import { viewerRoom, floorArrowUsage, arrowDestinations, addFloor, addRoom, angle, createTour, eligibleScan, newId, PROPERTY_TYPES, removeFloor, removeRooms, reorder, updateRoom, type Hotspot, type PropertyType, type Room, type Tour, type ViewAngle } from './model';
 import { deleteTour, loadTours, saveTour, saveFloorPlan } from './storage';
 import { PropertyList } from './PropertyList';
 import { PillButton } from '../components/ui';
@@ -32,9 +34,12 @@ function Btn({label,onPress,primary=false,disabled=false,danger=false}: {label:s
 function Field({label,value,onChange,placeholder}: {label:string;value:string;onChange:(v:string)=>void;placeholder?:string}) {
   return <View style={{gap:5}}><Text style={s.meta}>{label}</Text><TextInput style={s.input} placeholderTextColor={colors.textMuted} placeholder={placeholder||label} value={value} onChangeText={onChange} maxLength={label==='Information'?500:80}/></View>;
 }
-function NameForm({title,initial='',onSave,onCancel}: {title:string;initial?:string;onSave:(name:string)=>void;onCancel:()=>void}) {
+function NameForm({title,initial='',roomIcon,onSave,onCancel}: {title:string;initial?:string;roomIcon?:RoomIcon;onSave:(name:string,icon:RoomIcon)=>void;onCancel:()=>void}) {
   const [value,setValue]=useState(initial);
-  return <View style={s.panel}><Field label={title} value={value} onChange={setValue}/><View style={s.row}><Btn label="Cancel" onPress={onCancel}/><Btn label="Save" primary disabled={!value.trim()} onPress={()=>onSave(value.trim())}/></View></View>;
+  const [icon,setIcon]=useState<RoomIcon>(roomIcon??'door');
+  return <View style={s.panel}><Field label={title} value={value} onChange={setValue}/>
+    {roomIcon&&<RoomIconPicker value={icon} onChange={setIcon}/>}
+    <View style={s.row}><Btn label="Cancel" onPress={onCancel}/><Btn label="Save" primary disabled={!value.trim()} onPress={()=>onSave(value.trim(),icon)}/></View></View>;
 }
 function confirm(title:string,desc:string,action:()=>void){Alert.alert(title,desc,[{text:'Cancel',style:'cancel'},{text:'Delete',style:'destructive',onPress:action}]);}
 type Form = 'floor'|'renameFloor'|'room'|'renameRoom'|'renameTour'|null;
@@ -234,8 +239,8 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
       {intro?<TourIntro onDone={closeIntro}/>:null}
       {loadError?<View style={s.content}><Text style={s.error}>{loadError}</Text><Btn label="Close" onPress={onClose}/></View>:loading?<ActivityIndicator style={{margin:20}} color={colors.accent}/>:null}
       {!loadError&&!loading&&page!=='edit'&&tour&&room?<>
-        <TourViewer room={previewRoom||room} scan={scan} editing={page==='hotspots'} placing={page==='hotspots'&&(!hotspot||placing)}
-          idle={!hotspot} onPlace={place} onHotspot={hotspotTap}
+        <TourViewer room={viewerRoom(tour,previewRoom||room)} scan={scan} editing={page==='hotspots'} placing={page==='hotspots'&&(!hotspot||placing)}
+          idle={!hotspot} onPlace={place} onHotspot={point=>{const saved=room.hotspots.find(h=>h.id===point.id);if(saved)hotspotTap(saved);}}
           onOpening={async a=>{
             if(await commit(updateRoom(tour,room.id,{opening:angle(a)})))notify('Start view saved');
           }}/>
@@ -287,14 +292,14 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
           {form==='floor'||form==='renameFloor'?<NameForm key={form} title="Floor name" initial={form==='renameFloor'?floor?.name:tour.floors.length===1?'First Floor':''} onCancel={()=>setForm(null)} onSave={v=>{if(form==='floor'){const next=addFloor(tour,v);void commit(next).then(ok=>{if(ok)chooseFloor(next.floors[next.floors.length-1]!.id);});}else if(floor)change({...tour,floors:tour.floors.map(f=>f.id===floor.id?{...f,name:v}:f)});setForm(null);}}/>:null}
           {section==='Rooms' ? <>
           {form!=='room'&&!floorRooms.length&&<EmptyFloor onAdd={()=>{setRoomId('');setPicker(false);setForm('room');setMenu(null);}}/>}
-          {form==='room'&&floor?<NameForm title="Room name" onCancel={()=>setForm(null)} onSave={v=>{const next=addRoom(tour,floor.id,v);void commit(next).then(ok=>{if(ok)chooseRoom(next.rooms[next.rooms.length-1]!);});setForm(null);}}/>:null}
+          {form==='room'&&floor?<NameForm roomIcon="door" title="Room name" onCancel={()=>setForm(null)} onSave={(v,icon)=>{const next=addRoom(tour,floor.id,v,icon);void commit(next).then(ok=>{if(ok)chooseRoom(next.rooms[next.rooms.length-1]!);});setForm(null);}}/>:null}
           {floorRooms.map(r=>{const pano=roomScan(r);return <React.Fragment key={r.id}>
             <View style={[e.room,e.line,r.id===roomId&&s.selected]}>
             <Pressable accessibilityRole="button" accessibilityState={{expanded:r.id===roomId}} style={[e.line,{flex:1}]} onPress={()=>{if(r.id===roomId){setRoomId('');setForm(null);setPicker(false);}else chooseRoom(r);}}>
             {pano?<Image source={{uri:pano.thumbnailUri}} style={s.thumb}/>:<View style={s.icon}><Ionicons name="camera-outline" color={colors.textSecondary} size={22}/></View>}
             <View style={{flex:1,gap:5}}>
               <View style={{flexDirection:'row',gap:6,alignItems:'center',flexWrap:'wrap'}}>
-                <Text style={[s.itemTitle,{flexShrink:1}]}>{r.name}</Text>
+                <MarkerIcon icon={r.icon??'door'} size={20}/><Text style={[s.itemTitle,{flexShrink:1}]}>{r.name}</Text>
                 {r.id===tour.startRoomId&&<View style={t.badge}><Text style={{color:colors.accentInk,fontWeight:'700',fontSize:10}}>START</Text></View>}
               </View>
               <View style={{flexDirection:'row',gap:4,alignItems:'center'}}>
@@ -312,14 +317,14 @@ export function ToursModal({visible,scans,captureDisabled,onClose,onCapture}: {
             <View style={s.row}><Btn label={scan?'Recapture':'Capture room'} primary disabled={captureDisabled||busy} onPress={()=>void startCapture()}/><Btn label="Choose from Library" disabled={busy} onPress={()=>setPicker(v=>!v)}/></View>
             {picker?<View style={{gap:8}}>{available.length===0?<Text style={s.meta}>No full 360° scans. Capture and stitch a room first.</Text>:available.map(p=><Pressable key={p.id} style={s.listItem} onPress={()=>{change(updateRoom(tour,room.id,{scanId:p.id,captureDraftId:undefined,captureJobId:undefined}));setPicker(false);}}><Image source={{uri:p.thumbnailUri}} style={s.thumb}/><View style={{flex:1}}><Text style={s.itemTitle}>{p.title}</Text><Text style={s.meta}>{p.qualityLabel} · {new Date(p.createdAt).toLocaleDateString()}</Text></View><Ionicons name="add-circle-outline" size={23} color={colors.accent}/></Pressable>)}</View>:null}
             <View style={s.row}><Btn label="Add navigation" primary disabled={!scan||busy} onPress={()=>{setPage('hotspots');setPlacing(false);setHotspot(null);}}/><Btn label="Set as start" disabled={busy||room.id===tour.startRoomId} onPress={()=>change({...tour,startRoomId:room.id})}/></View>
-            <View style={s.row}><Btn label="Rename room" onPress={()=>setForm('renameRoom')}/><Btn label="↑" onPress={()=>change({...tour,rooms:reorder(tour.rooms,room.id,-1)})}/><Btn label="↓" onPress={()=>change({...tour,rooms:reorder(tour.rooms,room.id,1)})}/><Btn label="Remove room" danger onPress={()=>confirm('Remove room?','The scan stays in the Library. Links to this room are removed.',()=>{change(removeRooms(tour,[room.id]));setRoomId('');})}/></View>
-            {form==='renameRoom'?<NameForm title="Room name" initial={room.name} onCancel={()=>setForm(null)} onSave={v=>{change(updateRoom(tour,room.id,{name:v}));setForm(null);}}/>:null}
+            <View style={s.row}><Btn label="Edit room" onPress={()=>setForm('renameRoom')}/><Btn label="↑" onPress={()=>change({...tour,rooms:reorder(tour.rooms,room.id,-1)})}/><Btn label="↓" onPress={()=>change({...tour,rooms:reorder(tour.rooms,room.id,1)})}/><Btn label="Remove room" danger onPress={()=>confirm('Remove room?','The scan stays in the Library. Links to this room are removed.',()=>{change(removeRooms(tour,[room.id]));setRoomId('');})}/></View>
+            {form==='renameRoom'?<NameForm key={room.id} roomIcon={room.icon??'door'} title="Room name" initial={room.name} onCancel={()=>setForm(null)} onSave={(v,icon)=>{change(updateRoom(tour,room.id,{name:v,icon}));setForm(null);}}/>:null}
             {tour.floors.length>1&&<><Text style={s.meta}>Move room to floor</Text><ScrollView horizontal contentContainerStyle={s.chips}>{tour.floors.filter(f=>f.id!==room.floorId).map(f=><Btn key={f.id} label={f.name} onPress={()=>{change(updateRoom(tour,room.id,{floorId:f.id}));setFloorId(f.id);}}/>)}</ScrollView>
             </>}
           </View>:null}
           </React.Fragment>;})}
           {!!floorRooms.length&&form!=='room'&&<Pressable accessibilityRole="button" style={t.dashed} onPress={()=>{setRoomId('');setPicker(false);setForm('room');setMenu(null);}}>
-            <Ionicons name="add" color={colors.accent} size={21}/><Text style={[t.accent,{flexShrink:1}]}>Add room to {floor?.name}</Text>
+            <MarkerIcon icon="add"/><Text style={[t.accent,{flexShrink:1}]}>Add room to {floor?.name}</Text>
           </Pressable>}
           {form!=='floor'&&<PillButton variant="secondary" icon="add" label="Add floor" onPress={()=>{setMenu(null);setForm('floor');}}/>}
           </> : <>

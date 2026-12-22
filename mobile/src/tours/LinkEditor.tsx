@@ -1,9 +1,11 @@
+import { MarkerIcon } from './MarkerIcon';
+import { iconNames } from './markerIcons';
 import React, { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { colors } from '../theme';
 import { PillButton } from '../components/ui';
-import { arrowDestinations, type Tour, type Room, type Hotspot } from './model';
+import { destinationIcon, arrowDestinations, type Tour, type Room, type Hotspot } from './model';
 
 type Props = {
   tour: Tour; room: Room; point: Hotspot; busy: boolean;
@@ -39,12 +41,13 @@ export function LinkEditor({tour, room, point, busy, change, save, cancel, move,
     <ScrollView key={String(more)+String(note)} keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:8,paddingBottom:6}}>
       {!more && !note && destinations.map(r=>{
         const active=target?.id===r.id;
+        const icon=destinationIcon(r,r.floorId!==room.floorId);
         return <Pressable key={r.id} accessibilityRole="radio" accessibilityState={{checked:active}} disabled={busy}
           onPress={()=>choose(r)} style={[s.destination,active && s.selected]}>
-          <Ionicons name={r.floorId===room.floorId?'home-outline':'layers-outline'} color={active?colors.accent:colors.textSecondary} size={20}/>
+          <MarkerIcon icon={icon} size={28}/>
           <View style={{flex:1}}>
             <Text style={s.room}>{r.name}</Text>
-            <Text style={s.meta}>{tour.floors.find(f=>f.id===r.floorId)?.name}{r.floorId!==room.floorId?' · Stairs':''}</Text>
+            <Text style={s.meta}>{tour.floors.find(f=>f.id===r.floorId)?.name} · {iconNames[icon]}</Text>
           </View>
           <Ionicons name={active?'checkmark-circle':'ellipse-outline'} color={active?colors.accent:colors.textMuted} size={23}/>
         </Pressable>;
@@ -55,7 +58,7 @@ export function LinkEditor({tour, room, point, busy, change, save, cancel, move,
           {(['room','stairs','info'] as const).map(kind=><Pressable key={kind} accessibilityRole="button"
             accessibilityState={{selected:kind===point.kind}} style={[s.choice,kind===point.kind&&s.selected]}
             onPress={()=>change({...point,kind})}>
-            <Text style={s.room}>{kind==='info'?'Note':kind==='room'?'Door':'Stairs'}</Text>
+            <Text style={s.room}>{kind==='info'?'Note':kind==='room'?'Room':'Stairs'}</Text>
           </Pressable>)}
         </View>}
         {field('label',note?'Title':'Arrow label')}

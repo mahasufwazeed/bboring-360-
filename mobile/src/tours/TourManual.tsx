@@ -28,7 +28,7 @@ export const topics: Topic[] = [
   {
     title: 'Add floors and rooms', icon: 'layers-outline', path: ['Ground Floor','Add room','Save'],
     steps: [
-      'In Rooms, select Ground Floor, tap Add room, type Living Room and tap Save. Repeat for Dining Room.',
+      'Tap Add room, enter a name and choose Door, Stairs, Lift or Hallway. Tap Save. Use Edit room to change the icon later.',
       'Tap Add floor, enter First Floor and tap Save. Select that floor and add Landing and Bedroom.',
       'For a room on the wrong floor, select the room and choose the correct level under Move room to floor.',
     ],
@@ -57,15 +57,15 @@ export const topics: Topic[] = [
     steps: [
       'Open a scanned room and tap Add navigation. Drag to look around, then tap a doorway in the picture.',
       'Choose the room behind the door. Its name becomes the label. Tap Save arrow.',
-      'Open the other room and add an arrow back so guests can return.',
+      'Guests can tap Return to go back. A floor with three rooms allows two navigation links.',
     ],
-    tip: 'Tap an arrow to edit it. Tap More to rename, move or delete it.',
+    tip: 'Tap a marker to edit it. Tap More to rename, move or delete it.',
   },
   {
     title: 'Add stairs and notes', icon: 'swap-vertical-outline', path: ['Add navigation','Landing','Save arrow'],
     steps: [
       'In Living Room, open Add navigation and tap the stairs in the picture.',
-      'Choose Landing on First Floor. The app picks Stairs for you. Tap Save arrow, then add an arrow back from Landing.',
+      'Choose Landing on First Floor. Cross-floor doors show Stairs automatically. Choose Lift for a lift landing. Tap Save arrow.',
       'To leave a note, tap a spot, then More and Note. Enter a title and message and tap Save note.',
     ],
     tip: 'Create the room at the top of the stairs before you link to it.',

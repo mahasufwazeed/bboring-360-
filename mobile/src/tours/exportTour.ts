@@ -4,7 +4,7 @@ import { Platform } from 'react-native';
 import { buildViewerHtml } from '../components/panoramaViewerHtml';
 import { getTourTiles } from './tileCache';
 import type { SavedPanoramaItem } from '../types';
-import { eligibleScan, type Tour, type Room } from './model';
+import { viewerRoom, eligibleScan, type Tour, type Room } from './model';
 import { crcUpdate, zipCentral, zipEnd, zipLocal } from './zip';
 type Tile = { path: string; x: number; y: number; width: number; height: number };
 type Scene = Omit<Room,'captureDraftId'|'captureJobId'|'scanId'> & { tileManifest: string; width:number; height:number; tiles:Tile[] };
@@ -125,7 +125,7 @@ export async function exportTour(tour:Tour, scans:SavedPanoramaItem[], format:'h
       }
       await output.writeBytes(textBytes(']</script>'));
       const tileManifest='scenes/'+room.id+'/manifest.json', manifest=new File(sceneDir,'manifest.json');
-      const {scanId:_scan,captureDraftId:_draft,captureJobId:_job,...portable}=room;
+      const {scanId:_scan,captureDraftId:_draft,captureJobId:_job,...portable}=viewerRoom(tour,room);
       const scene:Scene={...portable,tileManifest,width:cached.width,height:cached.height,tiles};
       await writeText(manifest,JSON.stringify({projection:'equirectangular',columns:4,rows:2,width:cached.width,height:cached.height,tiles},null,2));
       entries.push({path:tileManifest,file:manifest});scenes.push(scene);

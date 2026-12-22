@@ -89,7 +89,7 @@ if(process.env.B360_BROWSER_FIXTURE){
   const tile=Buffer.alloc(32*32*4);
   const colors=[[80,160,110],[130,160,80],[100,130,180],[200,160,120],[175,110,100],[90,130,165],[140,190,110],[150,150,130]];
   const encoded=colors.map(c=>{for(let i=0;i<tile.length;i+=4){tile[i]=c[0];tile[i+1]=c[1];tile[i+2]=c[2];tile[i+3]=255;}return jpeg.encode({data:tile,width:32,height:32},90).data.toString('base64');});
-  const make=(id,name,floorId,target)=>({id,name,floorId,x:.5,y:.5,opening:{yawDeg:0,pitchDeg:0,hfov:55},hotspots:[{id:'next-'+id,kind:'room',label:'Next room',targetRoomId:target,yawDeg:0,pitchDeg:0}],width:128,height:64,tiles:encoded.map((_,i)=>({x:(i%4)*32,y:Math.floor(i/4)*32,width:32,height:32}))});
+  const make=(id,name,floorId,target)=>({id,name,floorId,x:.5,y:.5,opening:{yawDeg:0,pitchDeg:0,hfov:55},hotspots:[{id:'next-'+id,kind:'room',displayIcon:id==='a'?'lift':'hallway',label:'Next room',targetRoomId:target,yawDeg:0,pitchDeg:0}],width:128,height:64,tiles:encoded.map((_,i)=>({x:(i%4)*32,y:Math.floor(i/4)*32,width:32,height:32}))});
   const tour={name:'Browser fixture',floors:[{id:'g',name:'Ground'},{id:'f',name:'First'}],startScene:'a',scenes:[make('a','Living','g','b'),make('b','Landing','f','a')]};
   const html=HTML_START+'<script type="application/json" id="viewer-template">'+safeJson(browserTemplate())+'</script>'+tour.scenes.map(s=>'<script type="application/json" id="tiles-'+s.id+'">'+safeJson(encoded)+'</script>').join('')+'<script type="application/json" id="tour-data">'+safeJson(tour)+'</script>'+HTML_RUN.replace('</body>',`<script>
   let step=0; window.addEventListener('message',e=>{if(e.data?.type!=='loaded')return;const frame=document.getElementById('view');if(step===0){step=1;setTimeout(()=>frame.contentDocument.querySelector('.tour-hotspot').click(),50);}else if(step===1){step=2;document.body.setAttribute('data-test','passed');}});
@@ -246,4 +246,55 @@ test('each floor reserves one room independently of the tour start',()=>{
   const options=model.arrowDestinations(t,first);
   assert.ok(!options.includes(first)&&!options.includes(second)&&options.includes(t.rooms[0]));
   assert.deepEqual(model.floorArrowUsage(t,ground.id),{used:0,limit:0});
+});
+
+test('room icon edits persist and propagate to existing incoming links without changing navigation',async()=>{
+  let t=model.createTour('Icons','Office');
+  for(const name of ['Lab','Meeting','Landing'])t=model.addRoom(t,t.floors[0].id,name);
+  const [source,meeting,landing]=t.rooms;
+  source.hotspots=[{id:'a',kind:'room',targetRoomId:meeting.id},{id:'b',kind:'stairs',targetRoomId:landing.id},{id:'c',kind:'info'}];
+  const icons=tour=>model.viewerRoom(tour,tour.rooms[0]).hotspots.map(h=>h.displayIcon);
+  assert.deepEqual(icons(t),['door','stairs','info']);
+  t=model.updateRoom(t,meeting.id,{icon:'hallway'});
+  t=model.updateRoom(t,landing.id,{icon:'lift'});
+  await storage.saveTour(t);
+  const saved=(await storage.loadTours()).find(x=>x.id===t.id);
+  assert.deepEqual(icons(saved),['hallway','lift','info']);
+  assert.deepEqual(saved.rooms[0].hotspots,source.hotspots);
+  assert.deepEqual(model.floorArrowUsage(saved,t.floors[0].id),{used:2,limit:2});
+  await storage.deleteTour(t.id);
+});
+
+test('new rooms support every navigation icon and notes stay separate',()=>{
+  let t=model.createTour('Tour','Villa');
+  for(const icon of ['door','stairs','lift','hallway']){
+    t=model.addRoom(t,t.floors[0].id,icon,icon);
+    assert.equal(model.destinationIcon(t.rooms.at(-1),false),icon);
+  }
+  assert.equal(model.destinationIcon(undefined,true),'stairs');
+  assert.equal(model.destinationIcon({icon:'unknown'},false),'door');
+});
+
+test('offline and in-app hotspot buttons draw outline icons and send the original ID',()=>{
+  const {iconPaths}=require('../src/tours/markerIcons.ts');
+  const html=buildViewerHtml('data:image/jpeg;base64,AA',4096,2048,360,180,25000,{hotspots:[]});
+  for(const page of [html,browserTemplate()]){
+    const make=()=>({children:[],style:{},attrs:{},setAttribute(k,v){this.attrs[k]=v},
+      appendChild(n){this.children.push(n)},replaceChildren(){this.children=[]},
+      addEventListener(k,fn){this[k]=fn},insertBefore(){}});
+    const layer=make(),events=[];
+    const ctx={window:{},document:{getElementById:()=>layer,createElement:make,createElementNS:make},
+      CFG:{tour:{}},performance:{now:()=>1},startApproach(){},post:e=>events.push(e)};
+    vm.runInNewContext(page.slice(page.indexOf('var tourLayer ='),page.indexOf('window.__tourPlace =')),ctx);
+    for(const icon of ['door','stairs','lift','hallway','info']){
+      const kind=icon==='info'||icon==='stairs'?icon:'room';
+      ctx.window.__tourSetHotspots([{id:'test',kind,displayIcon:icon,label:'Label',pitchDeg:0}]);
+      const button=layer.children[0],path=button.children[0].children[0].children[0];
+      assert.equal(path.attrs.d,iconPaths[icon]);
+      assert.equal(path.attrs.fill,'none');
+      button.click({stopPropagation(){}});
+      assert.equal(events.at(-1).id,'test');
+      assert.equal(events.at(-1).type,'tourHotspot');
+    }
+  }
 });
