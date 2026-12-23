@@ -8,7 +8,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SphereLogo } from './SphereLogo';
 import { Avatar, GroupHeading, GroupRow, SettingsGroup, SettingsPage, Toggle } from './ui';
 import { APP_VERSION, openSupportEmail, PRIVACY_POLICY_URL } from '../config/appInfo';
-import { SHOW_DEV_SETTINGS } from '../config/variant';
 import {
   type AppPreferences,
   getPreferences,
@@ -27,7 +26,6 @@ import type { AiQualityPreset, AppUserSession, SavedPanoramaItem } from '../type
 interface ProfileScreenProps {
   user: AppUserSession;
   aiQuality: AiQualityPreset;
-  serverUrl: string;
   savedPanoramas: SavedPanoramaItem[];
   hasUnfinished: boolean;
   onSignIn: () => void;
@@ -36,14 +34,12 @@ interface ProfileScreenProps {
   onSignOut: () => void;
   onChangeAiQuality: (quality: AiQualityPreset) => void;
   onOpenGuide: () => void;
-  onOpenServerSettings: () => void;
 }
 
 /** Settings tab: account, capture, storage, help. */
 export function ProfileScreen({
   user,
   aiQuality,
-  serverUrl,
   savedPanoramas,
   hasUnfinished,
   onSignIn,
@@ -52,7 +48,6 @@ export function ProfileScreen({
   onSignOut,
   onChangeAiQuality,
   onOpenGuide,
-  onOpenServerSettings,
 }: ProfileScreenProps) {
   const insets = useSafeAreaInsets();
   const isGuest = user.mode === 'guest';
@@ -212,15 +207,6 @@ export function ProfileScreen({
         <GroupHeading title="Help & legal" />
         <SettingsGroup>
           <GroupRow icon="book-outline" title="Capture guide" chevron onPress={onOpenGuide} />
-          {SHOW_DEV_SETTINGS ? (
-            <GroupRow
-              icon="server-outline"
-              title="Studio server URL"
-              subtitle={serverUrl.replace(/^https?:\/\//i, '')}
-              chevron
-              onPress={onOpenServerSettings}
-            />
-          ) : null}
           <GroupRow icon="mail-outline" title="Contact support" chevron onPress={() => openSupportEmail()} />
           <GroupRow
             icon="shield-checkmark-outline"
