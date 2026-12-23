@@ -34,6 +34,7 @@ import {
   saveCaptureDraft,
 } from './src/services/captureDrafts';
 import { autoPublish } from './src/services/autoPublish';
+import { promptForUpdate } from './src/services/updatePrompt';
 import { loadPostForViewer } from './src/services/community';
 import { needsEmailVerification } from './src/services/emailAuth';
 import { loadSlidesSeen, saveSlidesSeen } from './src/services/firstRun';
@@ -153,6 +154,10 @@ function StudioRoot() {
   const [slidesSeen, setSlidesSeen] = useState<boolean | null>(null);
   const [settingsPage, setSettingsPage] = useState<'main' | 'account' | 'subscription'>('main');
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  // Once the opening animation is gone and someone is in the app, mention a newer version on Play.
+  const splashGone = !showSplashOverlay;
+  const inApp = user !== null;
+
 
   // 'home', 'explore', 'gallery' (Library) and 'profile' (Settings) are tabs; 'camera' is the full-screen scan.
   const [activeScreen, setActiveScreen] = useState<'home' | 'camera' | 'gallery' | 'explore' | 'profile'>('home');
@@ -166,6 +171,19 @@ function StudioRoot() {
   const [stitchError, setStitchError] = useState<string | null>(null);
   const [stitchProgress, setStitchProgress] = useState<StitchProgress | null>(null);
   const [isBackgroundedStitch, setIsBackgroundedStitch] = useState(false);
+
+  // Update popup on every open: at start, and each time the app comes back to the screen. Not over
+  // the camera mid-scan (that has its own "Continue your scan?") or the processing screen.
+  const updateBlockedRef = useRef(false);
+  updateBlockedRef.current = activeScreen === 'camera' || (stitchProgress !== null && !isBackgroundedStitch);
+  useEffect(() => {
+    if (!splashGone || !inApp) return;
+    if (!updateBlockedRef.current) void promptForUpdate();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active' && !updateBlockedRef.current) void promptForUpdate();
+    });
+    return () => sub.remove();
+  }, [splashGone, inApp]);
   const [savedPanoramas, setSavedPanoramas] = useState<SavedPanoramaItem[]>([]);
   const [activePanorama, setActivePanorama] = useState<PanoramaHistoryItem | null>(null);
   const [viewerVisible, setViewerVisible] = useState(false);
