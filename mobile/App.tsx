@@ -1039,7 +1039,6 @@ function StudioRoot() {
                   <ProfileScreen
                     user={user}
                     aiQuality={aiQuality}
-                    serverUrl={serverUrl}
                     savedPanoramas={savedPanoramas}
                     onSignIn={() => void handleSignOut()}
                     hasUnfinished={captureDrafts.length > 0}
@@ -1048,7 +1047,6 @@ function StudioRoot() {
                     onSignOut={() => void handleSignOut()}
                     onChangeAiQuality={handleChangeAiQuality}
                     onOpenGuide={() => setPostureModalMode('tips')}
-                    onOpenServerSettings={() => setServerModalOpen(true)}
                   />
                 ) : (
                   <HomeScreen
