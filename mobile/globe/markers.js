@@ -8,9 +8,10 @@ export const PEOPLE_FROM = 14;
 
 const PEOPLE_PER_PLACE = 3;
 const MAX_PLACES = 16; // places with avatars on screen at once
-const WIDTH = 100; // room for one avatar and its name
+const WIDTH = 58; // room for one avatar
 const ABOVE = 72; // from the spot up to the top of a floating avatar
-const BELOW = 50; // down to the end of the place's name
+const BELOW = 6;
+const CREDIT = 26; // the map credit under the search box
 const LEAVE_MS = 220; // as long as the fade in map.html
 
 // ---- PlaceMarker ----
@@ -138,12 +139,22 @@ function avatarElement(person, shift, onTap) {
 
 /**
  * Shows people at street level. Only places on screen that are not in a group get avatars, and a
- * place whose avatars would cover another's keeps its dot. MapLibre keeps them in place on the map.
+ * place whose avatars would cover another's, or slide under the title, keeps its dot. Only the face
+ * shows; a tap adds the names. MapLibre keeps them in place on the map.
  */
-export function avatarLayer(map, { source, dots, onTap }) {
+export function avatarLayer(map, { source, dots, names, top, onTap }) {
   let places = new Map();
   const shown = new Map(); // place id -> { key, markers }
-  let hiddenDots = '';
+  let hidden = '';
+  let named = null; // place id of the person tapped last
+
+  const name = (id, element) => {
+    named = id;
+    for (const { markers } of shown.values()) {
+      for (const marker of markers) marker.getElement().classList.toggle('named', marker.getElement() === element);
+    }
+    update();
+  };
 
   const leave = (id) => {
     for (const marker of shown.get(id).markers) {
@@ -155,7 +166,10 @@ export function avatarLayer(map, { source, dots, onTap }) {
 
   const enter = (place, people, key) => {
     const markers = people.map((person, i) => {
-      const element = avatarElement(person, (i - (people.length - 1) / 2) * WIDTH, onTap);
+      const element = avatarElement(person, (i - (people.length - 1) / 2) * WIDTH, () => {
+        name(place.id, element);
+        onTap(person);
+      });
       return new Marker({ element }).setLngLat([place.lon, place.lat]).addTo(map);
     });
     shown.set(place.id, { key, markers });
@@ -172,6 +186,7 @@ export function avatarLayer(map, { source, dots, onTap }) {
         const place = places.get(id);
         if (!place?.exact || !place.people.length || wanted.size >= MAX_PLACES) continue;
         const { x, y } = map.project([place.lon, place.lat]);
+        if (y - ABOVE < top() + CREDIT) continue;
         for (let n = Math.min(PEOPLE_PER_PLACE, place.people.length); n > 0; n--) {
           const box = [x - (n * WIDTH) / 2, y - ABOVE, x + (n * WIDTH) / 2, y + BELOW];
           if (boxes.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
@@ -188,10 +203,13 @@ export function avatarLayer(map, { source, dots, onTap }) {
       if (shown.has(id)) leave(id);
       enter(places.get(id), people, key);
     }
-    // An avatar stands in for its place's dot.
+    if (!wanted.has(named)) named = null;
+    // An avatar stands in for its place's dot and name.
     const list = JSON.stringify([...wanted.keys()].sort());
-    if (list === hiddenDots || !map.getLayer(dots)) return;
-    hiddenDots = list;
+    if (`${list}${named}` === hidden || !map.getLayer(dots)) return;
+    hidden = `${list}${named}`;
+    const nameless = JSON.parse(list).filter((id) => id !== named);
+    map.setFilter(names, ['all', ['!', ['has', 'point_count']], ['!', ['in', ['get', 'id'], ['literal', nameless]]]]);
     const opacity = ['case', ['in', ['coalesce', ['get', 'id'], ''], ['literal', JSON.parse(list)]], 0, 1];
     map.setPaintProperty(dots, 'circle-opacity', opacity);
     map.setPaintProperty(dots, 'circle-stroke-opacity', opacity);
@@ -207,10 +225,13 @@ export function avatarLayer(map, { source, dots, onTap }) {
   };
   map.on('move', soon);
   map.on('idle', soon);
+  map.on('click', () => name(null, null)); // a tap beside the avatars
   map.on('sourcedata', (event) => event.sourceId === source && soon());
 
-  return (list) => {
-    places = new Map(list.map((place) => [place.id, place]));
-    soon();
+  return {
+    setPlaces: (list) => {
+      places = new Map(list.map((place) => [place.id, place]));
+      soon();
+    },
   };
 }

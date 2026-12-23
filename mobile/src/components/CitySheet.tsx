@@ -8,6 +8,7 @@ import { colors, displayFont, radii } from '../theme';
 
 const TILE_WIDTH = 108;
 const TILE_HEIGHT = 144;
+const SINGLE_WIDTH = 176;
 
 /** Dark panel over the lower part of the globe or map: a title, a close button and what is inside. */
 export function PlaceSheet({
@@ -82,6 +83,9 @@ export function CitySheet({
       bottom={bottom}
       onClose={onClose}
     >
+      {city.posts.length === 1 ? (
+        <SinglePost post={city.posts[0]} moving={moving} onOpenPost={onOpenPost} />
+      ) : (
       <FlatList
         key={city.id}
         horizontal
@@ -96,6 +100,7 @@ export function CitySheet({
           </View>
         )}
       />
+      )}
       {onOpenMap ? (
         <Pressable
           onPress={onOpenMap}
@@ -107,6 +112,36 @@ export function CitySheet({
         </Pressable>
       ) : null}
     </PlaceSheet>
+  );
+}
+
+/** One post alone: a wider picture, with what it is beside it. */
+function SinglePost({ post, moving, onOpenPost }: { post: CommunityPost; moving: boolean; onOpenPost: (post: CommunityPost) => void }) {
+  return (
+    <View style={styles.single}>
+      <View style={styles.tile}>
+        <CommunityGridTile post={post} width={SINGLE_WIDTH} height={TILE_HEIGHT} moving={moving} onPress={onOpenPost} />
+      </View>
+      <Pressable
+        onPress={() => onOpenPost(post)}
+        style={({ pressed }) => [styles.singleText, pressed && { opacity: 0.7 }]}
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${post.title}`}
+      >
+        <Text style={styles.singleTitle} numberOfLines={2}>
+          {post.title}
+        </Text>
+        <Text style={styles.singleBy} numberOfLines={1}>
+          {post.user_name}
+        </Text>
+        {post.description?.trim() ? (
+          <Text style={styles.singleStory} numberOfLines={2}>
+            {post.description.trim()}
+          </Text>
+        ) : null}
+        <Text style={styles.singleOpen}>Open 360°</Text>
+      </Pressable>
+    </View>
   );
 }
 
@@ -127,6 +162,12 @@ const styles = StyleSheet.create({
   close: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   tiles: { paddingHorizontal: 14, gap: 8 },
   tile: { borderRadius: radii.md, overflow: 'hidden' },
+  single: { flexDirection: 'row', paddingHorizontal: 14, gap: 14 },
+  singleText: { flex: 1, justifyContent: 'center', gap: 3 },
+  singleTitle: { color: colors.textPrimary, fontSize: 17, fontWeight: '600', lineHeight: 22 },
+  singleBy: { color: colors.textSecondary, fontSize: 14 },
+  singleStory: { color: colors.textSecondary, fontSize: 13, lineHeight: 18 },
+  singleOpen: { color: colors.accent, fontSize: 15, fontWeight: '600', marginTop: 6 },
   mapLink: { minHeight: 48, marginBottom: -8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   mapLinkText: { color: colors.accent, fontSize: 15, fontWeight: '600' },
 });

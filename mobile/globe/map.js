@@ -12,6 +12,9 @@ import style from './map-style.json';
 import { addPlaceMarkers, avatarLayer, selectedPulse } from './markers.js';
 
 const FLY_MS = 1400;
+// Seen from far away a dot is as big as a country, so it stands above its spot, like a pin: Chennai's
+// dot is then over India, not over Sri Lanka. Up close it is centred on the spot.
+const LIFT = ['interpolate', ['linear'], ['zoom'], 3, ['literal', [0, -24]], 6, ['literal', [0, 0]]];
 const TAP_REACH = 14; // pixels around a finger tap that still count as a marker
 
 const post = (message) => window.ReactNativeWebView?.postMessage(JSON.stringify(message));
@@ -112,6 +115,7 @@ function start() {
       paint: {
         'circle-color': '#07422A',
         'circle-radius': ['step', total, 17, 10, 20, 50, 24, 200, 29],
+        'circle-translate': LIFT,
         'circle-stroke-width': 3,
         // A group of cities has a lime ring, a single city a white one.
         'circle-stroke-color': ['case', ['has', 'sum'], '#A6EA3F', '#fff'],
@@ -128,7 +132,7 @@ function start() {
         'text-allow-overlap': true,
         'text-ignore-placement': true,
       },
-      paint: { 'text-color': '#A6EA3F' },
+      paint: { 'text-color': '#A6EA3F', 'text-translate': LIFT },
     });
     addPlaceMarkers(map, 'cities');
     map.addLayer({
@@ -138,11 +142,18 @@ function start() {
       paint: { 'circle-color': '#1E6BFF', 'circle-radius': 8, 'circle-stroke-width': 3, 'circle-stroke-color': '#fff' },
     });
     const found = new Marker({ color: '#E5484D', anchor: 'bottom' });
-    const setPeople = avatarLayer(map, { source: 'cities', dots: 'cities', onTap: ({ postId }) => post({ type: 'post', id: postId }) });
+    const people = avatarLayer(map, {
+      source: 'cities',
+      dots: 'cities',
+      names: 'place-names',
+      top: () => top,
+      onTap: ({ postId }) => post({ type: 'post', id: postId }),
+    });
+    let top = 180;
     window.__map = {
       setCities: (cities) => {
         map.getSource('cities').setData(points(cities.map(({ people, ...place }) => place)));
-        setPeople(cities);
+        people.setPlaces(cities);
       },
       setSelected: selectedPulse(map),
       setStill: (still) => document.body.classList.toggle('still', still),
@@ -156,7 +167,10 @@ function start() {
       },
       // A little above the middle, clear of the sheet that covers the lower part.
       goTo: ({ lat, lon, zoom }) => fly({ center: [lon, lat], zoom, offset: [0, -90], duration: FLY_MS }),
-      setTop: (pixels) => document.documentElement.style.setProperty('--top', `${pixels}px`),
+      setTop: (pixels) => {
+        top = pixels;
+        document.documentElement.style.setProperty('--top', `${pixels}px`);
+      },
     };
     post({ type: 'ready' });
   });
