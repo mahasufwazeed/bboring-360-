@@ -11,15 +11,18 @@ import secrets
 import shutil
 import statistics
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
-from pathlib import Path
-from typing import Any
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Iterator
 
 import cv2
 import numpy as np
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, jsonify, render_template, request, send_file, send_from_directory
 from flask_cors import CORS
 from PIL import ExifTags, Image, ImageOps
 from werkzeug.exceptions import NotFound
@@ -96,7 +99,57 @@ _QUEUE_CACHE_LOCK = threading.Lock()
 
 _MODAL_JOBS_DICT: Any = None
 _MODAL_STORAGE_VOLUME: Any = None
-_VOLUME_SYNC_LOCK = threading.Lock()
+
+
+class _StorageGate:
+    """
+    Keeps file writes apart from volume commits and reloads. Both swap the mounted folder for a new
+    version, so a file being written by another request at that moment vanished ("No such file or
+    directory" on 42 of 1,741 uploads in the 50-user test of 2026-12-20). Any number of writers run
+    together; a commit or reload waits for them and runs alone.
+    """
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._writers = 0
+        self._exclusive = False
+        self._exclusive_waiting = 0
+        self.written = 0  # commit requests so far
+        self.committed = 0  # the newest request that a finished commit covers
+
+    @contextmanager
+    def writing(self) -> Iterator[None]:
+        with self._cond:
+            self._cond.wait_for(lambda: not self._exclusive and not self._exclusive_waiting)
+            self._writers += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._writers -= 1
+                self._cond.notify_all()
+
+    @contextmanager
+    def exclusive(self) -> Iterator[None]:
+        with self._cond:
+            self._exclusive_waiting += 1
+            self._cond.wait_for(lambda: not self._exclusive and not self._writers)
+            self._exclusive_waiting -= 1
+            self._exclusive = True
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._exclusive = False
+                self._cond.notify_all()
+
+    def next_request(self) -> int:
+        with self._cond:
+            self.written += 1
+            return self.written
+
+
+_STORAGE_GATE = _StorageGate()
 
 
 def configure_modal_persistence(
@@ -119,26 +172,44 @@ def configure_modal_persistence(
     SESSION_ROOT.mkdir(parents=True, exist_ok=True)
 
 
-def _commit_modal_storage() -> None:
-    """Commit shared `/data/boring360` volume changes so any container replica sees them."""
+def _commit_modal_storage() -> bool:
+    """
+    Commit shared `/data/boring360` volume changes so any container replica sees them. Requests that
+    arrive while a commit runs share the next one. False when the commit failed.
+    """
     if _MODAL_STORAGE_VOLUME is None:
-        return
-    with _VOLUME_SYNC_LOCK:
+        return True
+    mine = _STORAGE_GATE.next_request()
+    with _STORAGE_GATE.exclusive():
+        if _STORAGE_GATE.committed >= mine:
+            return True
+        covers = _STORAGE_GATE.written
         try:
             _MODAL_STORAGE_VOLUME.commit()
         except Exception as exc:
-            logger.warning("Modal volume commit skipped: %s", exc)
+            logger.warning("Modal volume commit failed: %s", exc)
+            return False
+        _STORAGE_GATE.committed = covers
+        return True
 
 
-def _reload_modal_storage() -> None:
-    """Reload shared `/data/boring360` volume on a replica before reading remote files."""
+def _reload_modal_storage(unless: Callable[[], bool] | None = None) -> bool:
+    """
+    Reload shared `/data/boring360` volume on a replica before reading remote files. Skipped when
+    `unless` is true once it is this caller's turn (another request's reload was enough). False when
+    the reload failed, e.g. because a file is open.
+    """
     if _MODAL_STORAGE_VOLUME is None:
-        return
-    with _VOLUME_SYNC_LOCK:
+        return True
+    with _STORAGE_GATE.exclusive():
+        if unless is not None and unless():
+            return True
         try:
             _MODAL_STORAGE_VOLUME.reload()
         except Exception as exc:
             logger.warning("Modal volume reload skipped: %s", exc)
+            return False
+        return True
 
 
 def _persist_job_snapshot(target_job_id: str, snapshot: dict[str, Any]) -> None:
@@ -4091,9 +4162,74 @@ def write_viewer_preview(output_path: Path, job_id: str) -> dict[str, Any]:
     }
 
 
+# Quick preview (added 2026-12-21): a rough 2048 px sphere drawn as soon as the frames are aligned
+# (ai_stitcher/quick_preview.py), ~45 s before the 8K is ready. The status reply carries
+# `early_preview_url` and the app shows it on the processing screen. Deleted when the job ends.
+QUICK_PREVIEW = os.environ.get("BORING360_QUICK_PREVIEW", "1") == "1"
+QUICK_PREVIEW_JPEG_QUALITY = 80
+
+
+def _publish_early_preview(job_id: str, pano: np.ndarray) -> None:
+    name = f"early_{job_id}.jpg"
+    tmp = OUTPUT_ROOT / f"early_{job_id}.tmp.jpg"
+    if not cv2.imwrite(str(tmp), pano, [int(cv2.IMWRITE_JPEG_QUALITY), QUICK_PREVIEW_JPEG_QUALITY,
+                                        int(cv2.IMWRITE_JPEG_OPTIMIZE), 1]):
+        tmp.unlink(missing_ok=True)
+        return
+    os.replace(tmp, OUTPUT_ROOT / name)
+    # committed before the link is given out, so whichever web container answers can serve it
+    if _commit_modal_storage():
+        _update_stitch_job(job_id, early_preview_url=f"/outputs/{name}")
+
+
+def _remove_early_preview(job_id: str) -> None:
+    try:
+        (OUTPUT_ROOT / f"early_{job_id}.jpg").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+_OUTPUT_CACHE_DIR = Path(tempfile.gettempdir()) / "b360_outputs"
+_OUTPUT_CACHE_MAX_FILES = 30
+
+
+def _download_output(filename: str, expected_bytes: int | None) -> Path | None:
+    """
+    A finished file straight from the shared volume, kept on the container's own disk. For when this
+    container cannot see it yet: the volume cannot be reloaded while another download has a file open
+    (8 of 50 first downloads failed that way in the 50-user test of 2026-12-20). None if not there.
+    """
+    if _MODAL_STORAGE_VOLUME is None or secure_filename(filename) != filename:
+        return None
+    cached = _OUTPUT_CACHE_DIR / filename
+    try:
+        if cached.is_file() and expected_bytes is not None and cached.stat().st_size == expected_bytes:
+            return cached
+        _OUTPUT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        part = cached.with_name(f"{filename}.{uuid.uuid4().hex[:8]}.part")
+        remote = f"{OUTPUT_ROOT.relative_to(STORAGE_ROOT).as_posix()}/{filename}"
+        try:
+            with part.open("wb") as fh:
+                for chunk in _MODAL_STORAGE_VOLUME.read_file(remote):
+                    fh.write(chunk)
+            if expected_bytes is not None and part.stat().st_size != expected_bytes:
+                return None
+            os.replace(part, cached)
+        finally:
+            part.unlink(missing_ok=True)
+        kept = sorted(_OUTPUT_CACHE_DIR.glob("*.jpg"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in kept[_OUTPUT_CACHE_MAX_FILES:]:
+            old.unlink(missing_ok=True)
+        return cached
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        logger.warning("Output %s could not be fetched from the volume: %s", filename, exc)
+        return None
+
+
 @app.route("/outputs/<path:filename>", methods=["GET"])
 def serve_output(filename: str):
-    OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     target_path = (OUTPUT_ROOT / filename).resolve()
     try:
         target_path.relative_to(OUTPUT_ROOT.resolve())
@@ -4110,6 +4246,11 @@ def serve_output(filename: str):
         not target_path.is_file() or target_path.stat().st_size != expected_bytes
     )
     if not target_path.is_file() or stale:
+        direct = _download_output(filename, expected_bytes)
+        if direct is not None:
+            resp = send_file(direct, mimetype="image/jpeg", conditional=True)
+            resp.headers["Cache-Control"] = "no-cache"
+            return resp
         _reload_modal_storage()
     if not target_path.is_file():
         return jsonify({"error": "Panorama output not found."}), 404
@@ -4189,6 +4330,16 @@ def _run_stitch_job(
             logger.info("Job %s already completed; skipping duplicate run.", job_id)
             return
         present = [i for i, p in enumerate(saved_paths) if Path(p).is_file()]
+        if existing.get("status") == "queued":  # first attempt: every photo must be here
+            for _ in range(5):
+                if len(present) == len(saved_paths):
+                    break
+                time.sleep(1.0)
+                _reload_modal_storage()
+                present = [i for i, p in enumerate(saved_paths) if Path(p).is_file()]
+            if len(present) < len(saved_paths):
+                raise RuntimeError(
+                    f"Only {len(present)} of {len(saved_paths)} photos reached the stitcher. Please try again.")
         if len(present) < len(saved_paths):
             saved_names = [saved_names[i] for i in present]
             saved_paths = [saved_paths[i] for i in present]
@@ -4269,6 +4420,7 @@ def _run_stitch_job(
                 import ai_stitcher
 
                 ai_stitcher.configure_inpainter(_lama_inpaint_crop)
+                early_cb = (lambda pano: _publish_early_preview(job_id, pano)) if QUICK_PREVIEW else None
                 width, height, haov, vaov, is_full_360, ai_healing_stats = ai_stitcher.stitch(
                     saved_paths,
                     estimated_hfovs,
@@ -4278,6 +4430,7 @@ def _run_stitch_job(
                     timer=timer,
                     stats=pipeline_stats.setdefault("ai_stitcher", {}),
                     lens_estimated=bool(options.get("lens_estimated")),
+                    on_preview=early_cb,
                 )
                 engine = "ai"
             except Exception as exc:
@@ -4456,6 +4609,7 @@ def _run_stitch_job(
             pass
 
         done_ts = time.time()
+        _remove_early_preview(job_id)
         _commit_modal_storage()
         _update_stitch_job(
             job_id,
@@ -4470,6 +4624,7 @@ def _run_stitch_job(
         logger.exception("Job %s failed across all engines.", job_id)
         if output_path.exists():
             output_path.unlink(missing_ok=True)
+        _remove_early_preview(job_id)
         fail_ts = time.time()
         _update_stitch_job(
             job_id,
@@ -4683,13 +4838,77 @@ def _cleanup_expired_sessions(max_age_sec: float = SESSION_RETENTION_SEC) -> Non
         pass
 
 
+def _retry_shortly(message: str) -> Any:
+    """503: the app repeats the request by itself."""
+    resp = jsonify({"error": message})
+    resp.headers["Retry-After"] = "2"
+    return resp, 503
+
+
+_SESSION_FRAME_RE = re.compile(r"frame_(\d{3})\.(jpg|json)")
+SESSION_FRAMES_WAIT_SEC = 8.0
+
+
+def _collect_session_frames(session_id: str, expected: int, into: Path) -> list[tuple[int, Path]] | None:
+    """
+    Copy every photo of an upload session, with its metadata, to the local folder `into`. With several
+    web containers each one saves some of the photos, and this container's view of the volume can lack
+    the others', so the list comes from the volume itself and missing files are downloaded.
+    None when the session does not exist. May return fewer than `expected` photos.
+    """
+    session_dir = SESSION_ROOT / session_id
+    volume = _MODAL_STORAGE_VOLUME
+    if volume is None:
+        if not session_dir.is_dir():
+            return None
+        for path in session_dir.iterdir():
+            if _SESSION_FRAME_RE.fullmatch(path.name):
+                shutil.copy2(path, into / path.name)
+    else:
+        remote_dir = session_dir.relative_to(STORAGE_ROOT).as_posix()
+        deadline = time.time() + SESSION_FRAMES_WAIT_SEC
+        while True:
+            try:
+                entries = volume.listdir(remote_dir)
+            except Exception as exc:
+                if isinstance(exc, FileNotFoundError) or type(exc).__name__ == "NotFoundError":
+                    return None
+                raise
+            sizes = {name: e.size for e in entries if _SESSION_FRAME_RE.fullmatch(name := PurePosixPath(e.path).name)}
+            if sum(n.endswith(".jpg") for n in sizes) >= expected or time.time() >= deadline:
+                break
+            time.sleep(1.0)
+
+        def fetch(name: str) -> bool:
+            local, dest = session_dir / name, into / name
+            try:
+                with _STORAGE_GATE.writing():  # no reload while the file is open
+                    if local.stat().st_size == sizes[name]:
+                        shutil.copyfile(local, dest)
+                        return False
+            except OSError:
+                pass
+            with dest.open("wb") as fh:
+                for chunk in volume.read_file(f"{remote_dir}/{name}"):
+                    fh.write(chunk)
+            if dest.stat().st_size != sizes[name]:
+                raise OSError(f"{name} arrived incomplete")
+            return True
+
+        with ThreadPoolExecutor(8) as pool:
+            fetched = sum(pool.map(fetch, sizes))
+        logger.info("Session %s: %d files, %d of them saved by other containers", session_id, len(sizes), fetched)
+    frames = [(int(m.group(1)), p) for p in into.iterdir()
+              if (m := _SESSION_FRAME_RE.fullmatch(p.name)) and m.group(2) == "jpg"]
+    return sorted(frames)
+
+
 @app.route("/session/start", methods=["POST"])
 def session_start():
     _cleanup_expired_sessions()
     payload = request.get_json(silent=True) or {}
     session_id = uuid.uuid4().hex[:16]
     session_dir = SESSION_ROOT / session_id
-    session_dir.mkdir(parents=True, exist_ok=True)
 
     raw_quality = (payload.get("ai_quality") or request.form.get("ai_quality") or "").strip().lower()
     ai_quality = "2k" if raw_quality == "2k" else "4k"
@@ -4703,8 +4922,11 @@ def session_start():
         "stitch_mode": stitch_mode,
         "total_frames": int(total_frames) if str(total_frames or "").isdigit() else None,
     }
-    (session_dir / "session_meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    _commit_modal_storage()
+    with _STORAGE_GATE.writing():
+        session_dir.mkdir(parents=True, exist_ok=True)
+        (session_dir / "session_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    if not _commit_modal_storage():
+        return _retry_shortly("Could not open an upload session. Please retry.")
     logger.info("Started upload session %s (ai_quality=%s)", session_id, ai_quality)
     return jsonify({"ok": True, "session_id": session_id, "ai_quality": ai_quality}), 200
 
@@ -4717,9 +4939,11 @@ def session_upload_frame(session_id: str):
 
     session_dir = SESSION_ROOT / safe_id
     if not session_dir.is_dir():
-        _reload_modal_storage()
-    if not session_dir.is_dir():
-        return jsonify({"error": "Upload session not found or expired."}), 404
+        reloaded = _reload_modal_storage(unless=session_dir.is_dir)
+        if not session_dir.is_dir():
+            if not reloaded:
+                return _retry_shortly("The upload session is still syncing. Please retry.")
+            return jsonify({"error": "Upload session not found or expired."}), 404
 
     file_storage = request.files.get("file") or request.files.get("image")
     if file_storage is None:
@@ -4739,15 +4963,16 @@ def session_upload_frame(session_id: str):
 
     ext = Path(filename).suffix.lower() or ".jpg"
     unique_suffix = uuid.uuid4().hex[:6]
-    raw_path = session_dir / f"raw_{frame_index:03d}_{unique_suffix}{ext}"
-    tmp_norm_path = session_dir / f"tmp_{frame_index:03d}_{unique_suffix}.jpg"
     final_norm_path = session_dir / f"frame_{frame_index:03d}.jpg"
     meta_path = session_dir / f"frame_{frame_index:03d}.json"
 
+    # Prepared on the container's own disk: only the finished files go to the shared volume.
+    work_dir = Path(tempfile.mkdtemp(prefix="b360_frame_"))
+    raw_path = work_dir / f"raw{ext}"
+    tmp_norm_path = work_dir / "norm.jpg"
     try:
         file_storage.save(str(raw_path))
         hfov = prepare_input_image(raw_path, tmp_norm_path)
-        os.replace(tmp_norm_path, final_norm_path)
         # The mobile app re-encodes frames before upload (EXIF lost), so it sends the capture's
         # EXIF focal length as form fields; without it the HFOV is the 65 deg default.
         with Image.open(raw_path) as raw_img:
@@ -4755,7 +4980,7 @@ def session_upload_frame(session_id: str):
         focal_35 = _parse_optional_float(request.form.get("focal_35mm"))
         focal_mm = _parse_optional_float(request.form.get("focal_mm"))
         if focal_35 is not None and 8.0 <= focal_35 <= 300.0:
-            with Image.open(final_norm_path) as norm_img:
+            with Image.open(tmp_norm_path) as norm_img:
                 hfov = hfov_from_focal35(focal_35, *norm_img.size)
             hfov_source = "app_exif"
 
@@ -4771,17 +4996,24 @@ def session_upload_frame(session_id: str):
             "focal_mm": focal_mm,
             "saved_at": time.time(),
         }
-        tmp_meta_path = session_dir / f"tmp_meta_{frame_index:03d}_{unique_suffix}.json"
-        tmp_meta_path.write_text(json.dumps(frame_meta), encoding="utf-8")
-        os.replace(tmp_meta_path, meta_path)
+        with _STORAGE_GATE.writing():
+            if not session_dir.is_dir():  # stitched or expired meanwhile
+                return jsonify({"error": "Upload session not found or expired."}), 404
+            staged_meta = session_dir / f"tmp_meta_{frame_index:03d}_{unique_suffix}.json"
+            staged_jpg = session_dir / f"tmp_{frame_index:03d}_{unique_suffix}.jpg"
+            staged_meta.write_text(json.dumps(frame_meta), encoding="utf-8")
+            shutil.copyfile(tmp_norm_path, staged_jpg)
+            os.replace(staged_meta, meta_path)
+            os.replace(staged_jpg, final_norm_path)
     except Exception as exc:
         logger.exception("Session %s frame %d upload failed.", safe_id, frame_index)
         return jsonify({"error": f"Failed to save frame {frame_index}: {exc}"}), 422
     finally:
-        raw_path.unlink(missing_ok=True)
-        tmp_norm_path.unlink(missing_ok=True)
+        shutil.rmtree(work_dir, ignore_errors=True)
 
-    _commit_modal_storage()
+    # Only confirm a photo that every container can see.
+    if not _commit_modal_storage():
+        return _retry_shortly(f"Photo {frame_index + 1} could not be stored. Please retry.")
     return (
         jsonify(
             {
@@ -4804,21 +5036,68 @@ def session_start_stitch(session_id: str):
     if quota_block is not None:
         return quota_block
 
+    started = _job_for_session(safe_id)
+    if started is not None:  # the app repeated a request whose answer it never got
+        return jsonify(started), 202
+
+    payload = request.get_json(silent=True) or {}
+    raw_poses = (
+        payload.get("poses")
+        or request.form.get("poses")
+        or payload.get("angles")
+        or request.form.get("angles")
+    )
+    # The app sends one pose per guided photo, so it tells how many photos must be here.
+    expected = _pose_count(raw_poses)
     session_dir = SESSION_ROOT / safe_id
-    if not session_dir.is_dir():
-        _reload_modal_storage()
-    if not session_dir.is_dir():
-        return jsonify({"error": "Upload session not found or expired."}), 404
+    work_dir = Path(tempfile.mkdtemp(prefix="b360_session_"))
+    try:
+        indexed_frames = _collect_session_frames(safe_id, expected, work_dir)
+        if indexed_frames is None:
+            return jsonify({"error": "Upload session not found or expired."}), 404
+        if len(indexed_frames) < expected:
+            logger.warning("Session %s has %d of %d photos; not stitching.", safe_id, len(indexed_frames), expected)
+            return _retry_shortly(
+                f"Only {len(indexed_frames)} of {expected} photos reached the cloud studio. Please try again.")
+        return _stitch_session(safe_id, session_dir, work_dir, indexed_frames, payload, raw_poses)
+    except Exception as exc:
+        logger.exception("Session %s photos could not be collected.", safe_id)
+        return _retry_shortly(f"Your photos could not be read yet. Please try again. ({type(exc).__name__})")
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
-    indexed_frames: list[tuple[int, Path]] = []
-    for path in session_dir.iterdir():
-        if not path.is_file():
-            continue
-        match = re.fullmatch(r"frame_(\d{3})\.jpg", path.name)
-        if match:
-            indexed_frames.append((int(match.group(1)), path))
-    indexed_frames.sort(key=lambda item: item[0])
 
+def _pose_count(raw_poses: Any) -> int:
+    if isinstance(raw_poses, str):
+        try:
+            raw_poses = json.loads(raw_poses)
+        except ValueError:
+            return 0
+    return len(raw_poses) if isinstance(raw_poses, (list, dict)) else 0
+
+
+def _job_for_session(session_id: str) -> dict[str, Any] | None:
+    """The reply already given for this session's stitch, so a repeated request never pays for a second scan."""
+    try:
+        job_id = _MODAL_JOBS_DICT.get(f"session:{session_id}") if _MODAL_JOBS_DICT is not None else None
+    except Exception:
+        return None
+    job = _load_job_snapshot(job_id) if isinstance(job_id, str) else None
+    if job is None:
+        return None
+    return {"job_id": job_id, "session_id": session_id,
+            **{k: job.get(k) for k in ("status", "progress", "stage_label", "frame_count")}}
+
+
+def _stitch_session(
+    safe_id: str,
+    session_dir: Path,
+    work_dir: Path,
+    indexed_frames: list[tuple[int, Path]],
+    payload: dict[str, Any],
+    raw_poses: Any,
+) -> Any:
+    """Turn the collected photos of a session into a queued stitch job."""
     if len(indexed_frames) < 2:
         return (
             jsonify(
@@ -4837,7 +5116,6 @@ def session_start_stitch(session_id: str):
         except Exception:
             session_meta = {}
 
-    payload = request.get_json(silent=True) or {}
     raw_quality = (
         payload.get("ai_quality")
         or request.form.get("ai_quality")
@@ -4861,7 +5139,6 @@ def session_start_stitch(session_id: str):
 
     job_id = uuid.uuid4().hex[:12]
     job_dir = UPLOAD_ROOT / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
     output_filename = f"pano_{job_id}.jpg"
     output_path = OUTPUT_ROOT / output_filename
 
@@ -4874,23 +5151,15 @@ def session_start_stitch(session_id: str):
     lens_f35: list[float] = []
     lens_fmm: list[float] = []
 
-    raw_poses = (
-        payload.get("poses")
-        or request.form.get("poses")
-        or payload.get("angles")
-        or request.form.get("angles")
-    )
-
     try:
         for seq_idx, (frame_idx, src_path) in enumerate(indexed_frames):
             norm_name = f"img_{seq_idx:03d}.jpg"
             dest_path = job_dir / norm_name
-            shutil.copy2(src_path, dest_path)
 
             hfov = 60.0
             prior: tuple[float, float, float] | None = None
             target_key = src_path.name
-            meta_path = session_dir / f"frame_{frame_idx:03d}.json"
+            meta_path = work_dir / f"frame_{frame_idx:03d}.json"
             if meta_path.is_file():
                 try:
                     meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -4929,7 +5198,11 @@ def session_start_stitch(session_id: str):
                 if pose_prior is not None and frame_priors[idx] is None:
                     frame_priors[idx] = pose_prior
 
-        shutil.rmtree(session_dir, ignore_errors=True)
+        with _STORAGE_GATE.writing():
+            job_dir.mkdir(parents=True, exist_ok=True)
+            for (_, src_path), dest_path in zip(indexed_frames, saved_paths):
+                shutil.copyfile(src_path, dest_path)
+            shutil.rmtree(session_dir, ignore_errors=True)
 
         # Most frames came without a focal length: their 65 deg HFOV is a guess, and the stitcher
         # must work the lens out from the photos (ai_stitcher.align.estimate_focal_scale).
@@ -4959,7 +5232,9 @@ def session_start_stitch(session_id: str):
                 },
             },
         )
-        _commit_modal_storage()
+        if not _commit_modal_storage():
+            _update_stitch_job(job_id, status="failed", error="Storage was busy.", expires_at=now + STITCH_JOB_TTL_SEC)
+            return _retry_shortly("The cloud studio could not store your scan. Please try again.")
 
         _launch_stitch_job(
             (
@@ -4977,6 +5252,11 @@ def session_start_stitch(session_id: str):
             )
         )
         _count_scan()
+        if _MODAL_JOBS_DICT is not None:
+            try:
+                _MODAL_JOBS_DICT[f"session:{safe_id}"] = job_id
+            except Exception as exc:
+                logger.warning("Session %s could not be linked to its job: %s", safe_id, exc)
 
         return (
             jsonify(

@@ -493,7 +493,7 @@ function StudioRoot() {
 
       const handle = pollStitchJobUntilDone(job.jobId, job.serverUrl, {
         startedAt,
-        onProgress: (stageLabel, progress, status) => {
+        onProgress: (stageLabel, progress, status, earlyPreviewUrl) => {
           setStitchProgress((prev) =>
             prev
               ? {
@@ -502,6 +502,7 @@ function StudioRoot() {
                   uploadProgress: 1,
                   serverProgress: progress,
                   stageLabel,
+                  earlyPreviewUrl: earlyPreviewUrl ?? prev.earlyPreviewUrl,
                 }
               : null
           );
@@ -747,7 +748,7 @@ function StudioRoot() {
               : null
           );
         },
-        onProgress: (stageLabel, progress, status) => {
+        onProgress: (stageLabel, progress, status, earlyPreviewUrl) => {
           const normalizedStatus =
             status === 'uploading'
               ? 'uploading'
@@ -762,6 +763,7 @@ function StudioRoot() {
                   uploadProgress: status === 'uploading' ? prev.uploadProgress : 1,
                   serverProgress: progress,
                   stageLabel,
+                  earlyPreviewUrl: earlyPreviewUrl ?? prev.earlyPreviewUrl,
                 }
               : null
           );
@@ -914,12 +916,68 @@ function StudioRoot() {
     });
   }, []);
 
-  // Android hardware Back: Gallery -> Home, Capture -> Home (Processing stays put; the viewer
-  // modal handles its own Back via onRequestClose and reveals the Gallery underneath).
+  // Leaving a scan part-way (Back, the X): ask first, so a stray tap doesn't end it. The shots
+  // taken are kept in the Library either way (saveCaptureDraft above).
+  const askingToLeaveRef = useRef(false);
+  const confirmLeaveCapture = useCallback(
+    (title: string, keepLabel: string) => {
+      if (frames.length === 0) {
+        setActiveScreen('home');
+        return;
+      }
+      if (askingToLeaveRef.current) return;
+      askingToLeaveRef.current = true;
+      const n = frames.length;
+      Alert.alert(
+        title,
+        `You've taken ${n} photo${n === 1 ? '' : 's'}. If you stop now, ${n === 1 ? 'it is' : 'they are'} kept in your Library, and you can stitch them later.`,
+        [
+          { text: keepLabel, style: 'cancel', onPress: () => { askingToLeaveRef.current = false; } },
+          {
+            text: 'Stop scan',
+            style: 'destructive',
+            onPress: () => {
+              askingToLeaveRef.current = false;
+              setActiveScreen('home');
+            },
+          },
+        ],
+        { cancelable: true, onDismiss: () => { askingToLeaveRef.current = false; } }
+      );
+    },
+    [frames.length]
+  );
+
+  // Home button: Android lets no app stop or delay it, so ask when the user comes back instead.
+  const appStateRef = useRef(AppState.currentState);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      const wasAway = appStateRef.current === 'background';
+      appStateRef.current = next;
+      if (
+        next === 'active' &&
+        wasAway &&
+        activeScreen === 'camera' &&
+        !stitchProgress &&
+        !autoSubmitted &&
+        frames.length > 0
+      ) {
+        confirmLeaveCapture('Continue your scan?', 'Continue scan');
+      }
+    });
+    return () => sub.remove();
+  }, [activeScreen, autoSubmitted, confirmLeaveCapture, frames.length, stitchProgress]);
+
+  // Android hardware Back: Gallery -> Home, Capture -> asks, then Home (Processing stays put; the
+  // viewer modal handles its own Back via onRequestClose and reveals the Gallery underneath).
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (viewerVisible) return false;
       if (stitchProgress && !isBackgroundedStitch) return true;
+      if (activeScreen === 'camera' && !stitchProgress) {
+        confirmLeaveCapture('Stop this scan?', 'Keep scanning');
+        return true;
+      }
       if (activeScreen === 'profile' && settingsPage !== 'main') {
         setSettingsPage('main');
         return true;
@@ -931,7 +989,7 @@ function StudioRoot() {
       return false;
     });
     return () => sub.remove();
-  }, [activeScreen, isBackgroundedStitch, settingsPage, stitchProgress, viewerVisible]);
+  }, [activeScreen, confirmLeaveCapture, isBackgroundedStitch, settingsPage, stitchProgress, viewerVisible]);
 
   const handleDismissPostureModal = useCallback(() => {
     const mode = postureModalMode;
@@ -944,9 +1002,11 @@ function StudioRoot() {
   const handleExitCamera = useCallback(() => {
     if (stitchProgress) {
       handleCancelStitch();
+      setActiveScreen('home');
+      return;
     }
-    setActiveScreen('home');
-  }, [handleCancelStitch, stitchProgress]);
+    confirmLeaveCapture('Stop this scan?', 'Keep scanning');
+  }, [confirmLeaveCapture, handleCancelStitch, stitchProgress]);
 
   return (
     <View style={styles.root}>

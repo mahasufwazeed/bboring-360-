@@ -198,17 +198,35 @@ def find_private_areas(pano: np.ndarray, vaov: float = 180.0) -> list[dict[str, 
 
 
 def _merge_same(found: list[dict[str, Any]], w: int) -> list[dict[str, Any]]:
-    """Views overlap, so one face is usually found several times. Only for counting."""
-    kept: list[dict[str, Any]] = []
+    """Views overlap, so one face is usually found several times: one area per face or plate.
+
+    Blurring every copy widened the blur well past the face (21 Dec 2026, user's office scan), so
+    each group becomes one area: its centre averaged (across the 360 seam too), its size the median.
+    """
+    groups: list[list[dict[str, Any]]] = []
     for item in sorted(found, key=lambda a: -a["score"]):
-        for other in kept:
-            dx = abs((item["cx"] - other["cx"] + w / 2) % w - w / 2)
-            if item["kind"] == other["kind"] and dx < (item["w"] + other["w"]) / 3 and \
-                    abs(item["cy"] - other["cy"]) < (item["h"] + other["h"]) / 3:
+        for group in groups:
+            first = group[0]
+            dx = abs((item["cx"] - first["cx"] + w / 2) % w - w / 2)
+            if item["kind"] == first["kind"] and dx < (item["w"] + first["w"]) / 3 and \
+                    abs(item["cy"] - first["cy"]) < (item["h"] + first["h"]) / 3:
+                group.append(item)
                 break
         else:
-            kept.append(item)
-    return kept
+            groups.append([item])
+    merged = []
+    for group in groups:
+        first = group[0]
+        offsets = [(a["cx"] - first["cx"] + w / 2) % w - w / 2 for a in group]
+        merged.append({
+            "kind": first["kind"],
+            "cx": (first["cx"] + float(np.mean(offsets))) % w,
+            "cy": float(np.mean([a["cy"] for a in group])),
+            "w": float(np.median([a["w"] for a in group])),
+            "h": float(np.median([a["h"] for a in group])),
+            "score": first["score"],
+        })
+    return merged
 
 
 def blur_areas(pano: np.ndarray, areas: list[dict[str, Any]]) -> np.ndarray:
@@ -217,10 +235,11 @@ def blur_areas(pano: np.ndarray, areas: list[dict[str, Any]]) -> np.ndarray:
     h, w = pano.shape[:2]
     for area in areas:
         face = area["kind"] == "face"
-        # the detectors' boxes are tight: hair, chin and ears count too
-        half_w = max(3.0, area["w"] * (0.68 if face else 0.62))
-        half_h = max(3.0, area["h"] * (0.72 if face else 0.75))
-        pad = 1.35
+        # the detectors' boxes are tight: a little more for the chin and ears, not the whole head
+        # (0.68 / 0.72 with a 1.35 fade smeared up to 1.8 face widths of background, 21 Dec 2026)
+        half_w = max(3.0, area["w"] * (0.58 if face else 0.62))
+        half_h = max(3.0, area["h"] * (0.64 if face else 0.75))
+        pad = 1.15
         xs = np.arange(int(area["cx"] - half_w * pad), int(area["cx"] + half_w * pad) + 2)
         ys = np.arange(max(0, int(area["cy"] - half_h * pad)), min(h, int(area["cy"] + half_h * pad) + 2))
         if ys.size < 2 or xs.size < 2 or xs.size >= w:
@@ -255,7 +274,7 @@ def blur_panorama_file(path: Path, is_full_360: bool, vaov: float, jpeg_quality:
     }
     if found:
         tmp = path.with_name(f"{path.stem}.blur.jpg")
-        if not cv2.imwrite(str(tmp), blur_areas(pano, found), [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality]):
+        if not cv2.imwrite(str(tmp), blur_areas(pano, unique), [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality]):
             tmp.unlink(missing_ok=True)
             raise OSError("could not write the blurred panorama")
         os.replace(tmp, path)

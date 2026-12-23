@@ -383,9 +383,22 @@ def run_case(tex: np.ndarray, roll_unknown: bool, dist: tuple[float, float] = (0
         out = Path(td) / "pano.jpg"
         stats: dict = {}
         W_out = 2048
+        previews: list[np.ndarray] = []
         res = engine.stitch(paths, [hfov_reported] * len(paths), noisy, out, out_w=W_out, matcher="sift", stats=stats,
-                            lens_estimated=lens_estimated)
+                            lens_estimated=lens_estimated, on_preview=previews.append)
         pano = cv2.imread(str(out))
+
+    # quick preview (shown in the app while the full panorama is made) lines up with the final one
+    assert len(previews) == 1, "quick preview not produced"
+    qp = cv2.resize(previews[0], (W_out, W_out // 2), interpolation=cv2.INTER_AREA)
+    qband = slice(int(0.2 * qp.shape[0]), int(0.8 * qp.shape[0]))
+    q_mae = float(np.abs(qp[qband].astype(np.float32) - pano[qband].astype(np.float32)).mean())
+    gq = cv2.cvtColor(qp[qband], cv2.COLOR_BGR2GRAY).astype(np.float32).mean(axis=0)
+    gp = cv2.cvtColor(pano[qband], cv2.COLOR_BGR2GRAY).astype(np.float32).mean(axis=0)
+    q_shift = min(range(-40, 41), key=lambda s: float(np.abs(np.roll(gq, s) - gp).mean()))
+    print(f"quick preview {previews[0].shape[1]}x{previews[0].shape[0]}: MAE vs final {q_mae:.2f}, shift {q_shift}px")
+    assert previews[0].shape[:2] == (1024, 2048), "quick preview not 2048 x 1024"
+    assert abs(q_shift) <= 2 and q_mae < 12, "quick preview does not match the final panorama"
 
     al = stats["alignment"]
     print("stages ms:", "(see stats)")

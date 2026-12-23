@@ -16,6 +16,8 @@ const CLIP_BACKGROUND = '#06402C';
 
 const TIPS: Array<{ icon: React.ComponentProps<typeof Ionicons>['name']; title: string; text: string }> = [
   { icon: 'scan-outline', title: 'Find an open spot', text: 'Leave enough room to turn.' },
+  // A chair or bag right behind the photographer is cleaned off the floor with them, leaving stray legs.
+  { icon: 'cube-outline', title: 'Clear the space around you', text: 'Move chairs and bags a few steps away.' },
   { icon: 'radio-button-on', title: 'Follow the green dot', text: 'Centre it inside the circle.' },
   { icon: 'camera-outline', title: 'Pause at each dot', text: 'The camera takes the shot for you.' },
 ];

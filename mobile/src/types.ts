@@ -129,6 +129,8 @@ export interface StitchProgress {
   serverProgress?: number; // 0..100
   stageLabel?: string;
   elapsedSeconds: number;
+  /** Quick look at the sphere while the full panorama is still being made. */
+  earlyPreviewUrl?: string;
 }
 
 export interface AppUserSession {

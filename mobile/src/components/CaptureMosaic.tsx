@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { Canvas, ClipOp, PaintStyle, Picture, Skia, type SkImage } from '@shopify/react-native-skia';
+import { Canvas, ClipOp, FilterMode, MipmapMode, PaintStyle, Picture, Skia, type SkImage } from '@shopify/react-native-skia';
 import { File } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { renderAndRelease } from '../utils/imageManip';
@@ -13,9 +13,9 @@ import type { CameraBasis, Vec3 } from '../utils/sphereMath';
  * Each tile keeps the camera basis (world right/up/forward) from the moment it was shot. Mapping a
  * tile pixel to the current screen is a single homography:
  *   H = K_screen · R_current^T · [right_c up_c forward_c] · A_tile
- * where A_tile turns tile pixels into the capture camera's normalized image plane. Tiles are split
- * into cells and only cells fully in front of the current camera are drawn, so frames that swing
- * behind the user never fold over.
+ * where A_tile turns tile pixels into the capture camera's normalized image plane. Tiles that reach
+ * behind the current camera are drawn in thin strips, each cut where it passes behind, so frames
+ * that swing behind the user never fold over.
  */
 
 export interface MosaicTile {
@@ -26,9 +26,15 @@ export interface MosaicTile {
   forward: Vec3;
 }
 
-/** Width of the in-memory tile textures (34 tiles × ~256×341 RGBA ≈ 12 MB). */
-const TILE_WIDTH = 256;
-const GRID = 4;
+/**
+ * Width of the tile pictures. A photo fills the screen while it is drawn, so 256 px looked blocky.
+ * Skia keeps the JPEG and decodes it when drawn: at most 34 × 1024×1365 RGBA ≈ 190 MB of textures,
+ * inside the 256 MB it allows itself before dropping the ones not used lately.
+ */
+const TILE_WIDTH = 1024;
+const STRIPS = 24;
+/** Darkness of the area around the live window: 80% black, so the camera shows through by 20%. */
+const SURROUND_COLOR = 'rgba(0, 0, 0, 0.8)';
 const MIN_DEPTH = 0.06;
 
 /**
@@ -83,8 +89,8 @@ interface CaptureMosaicProps {
   photoVfovDeg: number;
   opacity?: number;
   /**
-   * Dark-reveal mode: everything is black except a live-camera window (this rounded rectangle,
-   * centred on cx/cy); captured photos fill in the black as they are taken.
+   * Dark-reveal mode: everything is darkened except a live-camera window (this rounded rectangle,
+   * centred on cx/cy); captured photos fill in the dark area as they are taken.
    */
   reveal?: { cx: number; cy: number; w: number; h: number; corner: number } | null;
 }
@@ -108,17 +114,23 @@ export function CaptureMosaic({
   opacity: opacityProp,
   reveal = null,
 }: CaptureMosaicProps) {
-  // Over the live camera tiles stay see-through; on the black reveal canvas they are the image.
+  // Over the live camera tiles stay see-through; on the dark reveal canvas they are the image.
   const opacity = opacityProp ?? (reveal ? 1 : 0.82);
-  const blackPaint = useMemo(() => {
+  const surroundPaint = useMemo(() => {
     const p = Skia.Paint();
-    p.setColor(Skia.Color('#000000'));
+    p.setColor(Skia.Color(SURROUND_COLOR));
     return p;
   }, []);
   const recorder = useMemo(() => Skia.PictureRecorder(), []);
   const paint = useMemo(() => {
     const p = Skia.Paint();
     p.setAntiAlias(true);
+    return p;
+  }, []);
+  // Strips share their edges: smoothing each edge would leave thin lines between them.
+  const stripPaint = useMemo(() => {
+    const p = Skia.Paint();
+    p.setAntiAlias(false);
     return p;
   }, []);
   const borderPaint = useMemo(() => {
@@ -133,8 +145,9 @@ export function CaptureMosaic({
   const picture = useMemo(() => {
     const canvas = recorder.beginRecording(Skia.XYWHRect(0, 0, width, height));
     paint.setAlphaf(opacity);
+    stripPaint.setAlphaf(opacity);
     if (reveal) {
-      // Everything outside the live window: black, then the captured photos on top.
+      // Everything outside the live window: dark, then the captured photos on top.
       const hole = Skia.PathBuilder.Make()
         .addRRect(
           Skia.RRectXY(
@@ -146,7 +159,7 @@ export function CaptureMosaic({
         .detach();
       canvas.save();
       canvas.clipPath(hole, ClipOp.Difference, true);
-      canvas.drawRect(Skia.XYWHRect(0, 0, width, height), blackPaint);
+      canvas.drawRect(Skia.XYWHRect(0, 0, width, height), surroundPaint);
     }
     const cx = width * 0.5;
     const cy = height * 0.5;
@@ -185,34 +198,40 @@ export function CaptureMosaic({
       canvas.save();
       canvas.concat(Skia.Matrix(H)); // row-major 3×3 (SkMatrix::MakeAll order)
       if (corners.every((z) => z > MIN_DEPTH)) {
-        canvas.drawImage(tile.image, 0, 0, paint);
-        // Outlines help over the live camera; on the black reveal canvas they are just clutter.
+        // Plain drawImage does not smooth: it shows every enlarged pixel as a square.
+        canvas.drawImageOptions(tile.image, 0, 0, FilterMode.Linear, MipmapMode.None, paint);
+        // Outlines help over the live camera; on the dark reveal canvas they are just clutter.
         if (!reveal) canvas.drawRect(Skia.XYWHRect(0, 0, iw, ih), borderPaint);
       } else {
-        // Partly behind: draw only the cells that are fully in front.
-        const cw = iw / GRID;
-        const ch = ih / GRID;
-        for (let gy = 0; gy < GRID; gy += 1) {
-          for (let gx = 0; gx < GRID; gx += 1) {
-            const u0 = gx * cw;
-            const v0 = gy * ch;
-            if (
-              depth(u0, v0) > MIN_DEPTH &&
-              depth(u0 + cw, v0) > MIN_DEPTH &&
-              depth(u0, v0 + ch) > MIN_DEPTH &&
-              depth(u0 + cw, v0 + ch) > MIN_DEPTH
-            ) {
-              const cell = Skia.XYWHRect(u0, v0, cw, ch);
-              canvas.drawImageRect(tile.image, cell, cell, paint);
+        // Partly behind: depth changes evenly along a strip, so cut each one where it gets too close.
+        const sh = ih / STRIPS;
+        const du = M[2][0];
+        for (let k = 0; k < STRIPS; k += 1) {
+          const v0 = k * sh;
+          let u0 = 0;
+          let u1 = iw;
+          for (const v of [v0, v0 + sh]) {
+            const room = depth(0, v) - MIN_DEPTH;
+            if (Math.abs(du) < 1e-9) {
+              if (room <= 0) u1 = 0;
+            } else if (du > 0) {
+              u0 = Math.max(u0, -room / du);
+            } else {
+              u1 = Math.min(u1, -room / du);
             }
           }
+          if (u1 - u0 < 1) continue;
+          const strip = Skia.XYWHRect(u0, v0, u1 - u0, sh);
+          canvas.drawImageRectOptions(
+            tile.image, strip, strip, FilterMode.Linear, MipmapMode.None, stripPaint
+          );
         }
       }
       canvas.restore();
     }
     if (reveal) canvas.restore();
     return recorder.finishRecordingAsPicture();
-  }, [basis, blackPaint, borderPaint, height, opacity, paint, photoVfovDeg, recorder, reveal, tiles, width]);
+  }, [basis, borderPaint, height, opacity, paint, photoVfovDeg, recorder, reveal, stripPaint, surroundPaint, tiles, width]);
 
   // Pictures are left to the JS garbage collector: disposing one the renderer may still be drawing
   // would be a native use-after-free.

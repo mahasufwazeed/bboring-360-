@@ -6,6 +6,7 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -91,6 +92,49 @@ function deriveConsumerStage(
   };
 }
 
+// Quick preview: the server's rough 2:1 sphere, shown as a slowly panning strip of the eye-level band
+// (the floor and ceiling of a rough preview are where it looks roughest).
+const PREVIEW_HEIGHT = 210;
+const PREVIEW_BAND = 0.56; // middle share of the sphere's height shown in the strip
+const PREVIEW_PAN_MS = 28000; // one full turn
+
+function EarlyPreviewStrip({ uri, width }: { uri: string; width: number }) {
+  const imgH = PREVIEW_HEIGHT / PREVIEW_BAND;
+  const imgW = imgH * 2;
+  const pan = useRef(new Animated.Value(0)).current;
+  const fade = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(pan, { toValue: 1, duration: PREVIEW_PAN_MS, easing: Easing.linear, useNativeDriver: true })
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pan]);
+
+  const translateX = pan.interpolate({ inputRange: [0, 1], outputRange: [0, -imgW] });
+  const top = -((1 - PREVIEW_BAND) / 2) * imgH;
+  return (
+    <Animated.View style={[styles.previewCard, { width, opacity: fade }]}>
+      {/* two copies side by side, so the turn wraps round without a jump */}
+      <Animated.View style={{ flexDirection: 'row', position: 'absolute', top, left: 0, transform: [{ translateX }] }}>
+        {[0, 1].map((k) => (
+          <Image
+            key={k}
+            source={{ uri }}
+            style={{ width: imgW, height: imgH }}
+            resizeMode="stretch"
+            onLoad={k === 0 ? () => Animated.timing(fade, { toValue: 1, duration: 450, useNativeDriver: true }).start() : undefined}
+          />
+        ))}
+      </Animated.View>
+      <View style={styles.previewTag}>
+        <Text style={styles.previewTagText}>QUICK PREVIEW</Text>
+      </View>
+    </Animated.View>
+  );
+}
+
 export function StitchingScreen({
   frameCount,
   aiQuality,
@@ -142,7 +186,16 @@ export function StitchingScreen({
     outputRange: ['0deg', '360deg'],
   });
 
-  const stage = deriveConsumerStage(stitchProgress, frameCount, aiQuality);
+  const { width: screenW } = useWindowDimensions();
+  const earlyPreview = stitchProgress.earlyPreviewUrl;
+  const baseStage = deriveConsumerStage(stitchProgress, frameCount, aiQuality);
+  const stage = earlyPreview
+    ? {
+        ...baseStage,
+        title: 'Your 360° is taking shape',
+        subtitle: `Quick preview. Finishing ${aiQuality === '4k' ? '4K' : '8K'} detail, seams & lighting...`,
+      }
+    : baseStage;
   const isUploadedToCloud = stitchProgress.phase !== 'uploading';
 
   // Smoothly eases the displayed percentage toward each new backend poll result instead of
@@ -205,6 +258,9 @@ export function StitchingScreen({
 
       {/* Center Branded Boring360 Logo + Yellow/Black Circular Progress Ring */}
       <View style={styles.centerStage}>
+        {earlyPreview ? (
+          <EarlyPreviewStrip uri={earlyPreview} width={Math.min(420, screenW - spacing.xl * 2)} />
+        ) : (
         <View style={styles.orbitalBox}>
           {/* Pulsing soft yellow ambient aura */}
           <Animated.View style={[styles.auraRing, { transform: [{ scale: glowPulse }] }]} />
@@ -251,6 +307,7 @@ export function StitchingScreen({
             <Image source={BORING360_LOGO} style={styles.logoImage} resizeMode="cover" />
           </View>
         </View>
+        )}
 
         <View style={styles.stageTextBlock}>
           <Text style={styles.stageTitle}>{stage.title}</Text>
@@ -391,6 +448,30 @@ const styles = StyleSheet.create({
   logoImage: {
     width: 114,
     height: 114,
+  },
+  previewCard: {
+    height: PREVIEW_HEIGHT,
+    borderRadius: radii.md,
+    overflow: 'hidden',
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: accentAlpha(0.45),
+  },
+  previewTag: {
+    position: 'absolute',
+    left: 10,
+    top: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: radii.pill,
+    backgroundColor: 'rgba(8, 20, 12, 0.72)',
+  },
+  previewTagText: {
+    color: '#F2B705',
+    fontFamily: monoFont,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.7,
   },
   stageTextBlock: {
     alignItems: 'center',
