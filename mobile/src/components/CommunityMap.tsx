@@ -29,8 +29,9 @@ const SPOT_ZOOM = 15;
 const MAX_RESULTS = 6;
 const READY_TIMEOUT_MS = 15000;
 const SEARCH_HEIGHT = 48;
+const ZOOM_BUTTON = 56; // bigger than a fingertip
 
-type Message = { type?: string; id?: string; in?: boolean };
+type Message = { type?: string; id?: string; in?: boolean; out?: boolean };
 
 /** One line under the search box. */
 interface Result extends LatLon {
@@ -82,7 +83,8 @@ export function CommunityMap({
   const [openCityId, setOpenCityId] = useState<string | null>(startCity?.id ?? null);
   const [nearby, setNearby] = useState<{ title: string; closest: NearbyCity[] } | null>(null);
   const [locating, setLocating] = useState(false);
-  const [zoomedIn, setZoomedIn] = useState(false);
+  /** Which zoom buttons can do something: neither can go past its end. */
+  const [canZoom, setCanZoom] = useState({ in: true, out: false });
   const [notice, setNotice] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [searching, setSearching] = useState(false);
@@ -183,6 +185,14 @@ export function CommunityMap({
     }
   };
 
+  const zoomBy = (way: 1 | -1) => {
+    Keyboard.dismiss();
+    setSearching(false);
+    setNotice(null);
+    if (way < 0) closeSheet();
+    run(`zoomBy(${way})`);
+  };
+
   const closeSheet = useCallback(() => {
     setOpenCityId(null);
     setNearby(null);
@@ -217,7 +227,7 @@ export function CommunityMap({
       return;
     }
     if (message.type === 'ready') setReady(true);
-    else if (message.type === 'zoom') setZoomedIn(message.in === true);
+    else if (message.type === 'zoom') setCanZoom({ in: message.in === true, out: message.out === true });
     else if (message.type === 'offline') setOffline(true);
     else if (message.type === 'online') setOffline(false);
     else if (message.type === 'error') setFailed(true);
@@ -232,7 +242,7 @@ export function CommunityMap({
   const restart = () => {
     startRef.current = openCity ?? null;
     setReady(false);
-    setZoomedIn(false);
+    setCanZoom({ in: true, out: false });
     setFailed(false);
     setOffline(false);
     setAttempt((n) => n + 1);
@@ -275,21 +285,29 @@ export function CommunityMap({
         onContentProcessDidTerminate={restart}
       />
 
-      {zoomedIn ? (
-        <Pressable
-          onPress={() => {
-            Keyboard.dismiss();
-            setSearching(false);
-            setNotice(null);
-            closeSheet();
-            run('zoomOut()');
-          }}
-          style={({ pressed }) => [styles.locate, styles.zoomOut, { top: top + SEARCH_HEIGHT + 8 }, pressed && { opacity: 0.7 }]}
-          accessibilityRole="button"
-          accessibilityLabel="Zoom out"
-        >
-          <Ionicons name="remove" size={26} color={colors.accent} />
-        </Pressable>
+      {/* One solid block: a tap between or beside the signs does not reach the map. */}
+      {ready ? (
+        <View style={[styles.zoom, { top: top + SEARCH_HEIGHT + 8 }]}>
+          <Pressable
+            onPress={() => zoomBy(1)}
+            disabled={!canZoom.in}
+            style={({ pressed }) => [styles.zoomButton, pressed && { backgroundColor: colors.elevated }]}
+            accessibilityRole="button"
+            accessibilityLabel="Zoom in"
+          >
+            <Ionicons name="add" size={28} color={colors.accent} style={!canZoom.in && { opacity: 0.35 }} />
+          </Pressable>
+          <View style={styles.zoomLine} />
+          <Pressable
+            onPress={() => zoomBy(-1)}
+            disabled={!canZoom.out}
+            style={({ pressed }) => [styles.zoomButton, pressed && { backgroundColor: colors.elevated }]}
+            accessibilityRole="button"
+            accessibilityLabel="Zoom out"
+          >
+            <Ionicons name="remove" size={28} color={colors.accent} style={!canZoom.out && { opacity: 0.35 }} />
+          </Pressable>
+        </View>
       ) : null}
 
       <View style={[styles.search, { top }]} pointerEvents="box-none">
@@ -488,7 +506,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  zoomOut: { position: 'absolute', right: 14 },
+  zoom: { position: 'absolute', right: 14, width: ZOOM_BUTTON, borderRadius: ZOOM_BUTTON / 2, backgroundColor: colors.canvas, overflow: 'hidden' },
+  zoomButton: { height: ZOOM_BUTTON, alignItems: 'center', justifyContent: 'center' },
+  zoomLine: { height: 1, backgroundColor: colors.borderSubtle },
   results: { borderRadius: radii.lg, backgroundColor: colors.canvas, paddingVertical: 6 },
   result: { minHeight: 52, paddingHorizontal: 18, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 12 },
   resultPlace: { flex: 1 },

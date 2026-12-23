@@ -3,9 +3,9 @@
 //
 // App -> page: window.__map.setCities([{ id, name, lat, lon, exact, count, people: [{ id, name, avatar, postId }] }]), .goTo({ lat, lon, zoom }),
 //              .setMe({ lat, lon, accuracy }), .setFound({ lat, lon } or null), .setTop(pixels),
-//              .setSelected({ lat, lon } or null), .setStill(true: no animation), .zoomOut()
+//              .setSelected({ lat, lon } or null), .setStill(true: no animation), .zoomBy(1 or -1)
 // Page -> app: { type: 'ready' } | { type: 'city', id } | { type: 'post', id } | { type: 'offline' } | { type: 'online' }
-//              | { type: 'zoom', in: true when there is something to zoom out of } | { type: 'error', message }
+//              | { type: 'zoom', in, out: whether each is possible } | { type: 'error', message }
 import { AttributionControl, Map as MapView, Marker, setWorkerUrl } from 'maplibre-gl';
 import workerCode from 'virtual:map-worker';
 import style from './map-style.json';
@@ -15,7 +15,9 @@ const FLY_MS = 1400;
 // Seen from far away a dot is as big as a country, so it stands above its spot, like a pin: Chennai's
 // dot is then over India, not over Sri Lanka. Up close it is centred on the spot.
 const LIFT = ['interpolate', ['linear'], ['zoom'], 3, ['literal', [0, -24]], 6, ['literal', [0, 0]]];
-const ZOOM_STEPS = [11, 5, 1.4]; // zooming out from a street: its city, its country, the globe
+const ZOOM_STEPS = [1.4, 5, 11, 15, 17]; // the zoom buttons: globe, country, city, street, building
+const AIM_REACH = 140; // zooming in goes to a dot this many pixels away, rather than to empty map
+const EYE = [0, -90]; // where a place is shown: above the middle, clear of the sheet below
 const TAP_REACH = 14; // pixels around a finger tap that still count as a marker
 
 const post = (message) => window.ReactNativeWebView?.postMessage(JSON.stringify(message));
@@ -82,11 +84,49 @@ function start() {
     if (e.flight === flight) flight = 0;
   });
 
-  let zoomedIn = false;
+  // The map also reports markers on the far side of the globe. Only those facing us count.
+  const faces = ([lon, lat]) => {
+    const rad = Math.PI / 180;
+    const { lng: lon0, lat: lat0 } = map.getCenter();
+    const cos = Math.sin(lat * rad) * Math.sin(lat0 * rad) + Math.cos(lat * rad) * Math.cos(lat0 * rad) * Math.cos((lon - lon0) * rad);
+    return cos > 0.2;
+  };
+
+  // The zoom buttons. While the map is still moving, the next tap counts on from where it is going,
+  // so quick taps are not lost.
+  let spots = []; // where the posts are, exactly: the map rounds its own markers when zoomed out
+  let aim = null; // { center, zoom } the buttons are flying to
+  const nextZoom = (zoom, way) =>
+    way > 0 ? ZOOM_STEPS.find((step) => step > zoom + 0.3) : ZOOM_STEPS.findLast((step) => step < zoom - 0.3);
+  const zoomBy = (way) => {
+    const from = flight ? aim : null;
+    const zoom = nextZoom(from?.zoom ?? map.getZoom(), way);
+    if (zoom === undefined) return;
+    const { clientWidth, clientHeight } = map.getContainer();
+    const lift = map.getZoom() < 2 ? [0, 0] : EYE;
+    const eye = [clientWidth / 2 + lift[0], clientHeight / 2 + lift[1]];
+    let center = from?.center ?? map.unproject(eye).toArray();
+    if (way > 0 && !from) {
+      const away = ([lon, lat]) => {
+        const { x, y } = map.project([lon, lat]);
+        return Math.hypot(x - eye[0], y - eye[1]);
+      };
+      const [dot] = spots.filter(faces).sort((a, b) => away(a) - away(b));
+      if (dot && away(dot) < AIM_REACH) center = dot;
+    }
+    const globe = zoom < 2; // the whole globe stays upright and in the middle, as in keepUpright
+    fly({ center: globe ? [center[0], clamp(center[1], -35, 35)] : center, zoom, offset: globe ? [0, 0] : EYE, duration: FLY_MS / 2 });
+    aim = { center, zoom };
+  };
+  let possible = '';
   map.on('moveend', () => {
-    if (flight || map.getZoom() > 2 === zoomedIn) return;
-    zoomedIn = !zoomedIn;
-    post({ type: 'zoom', in: zoomedIn });
+    if (flight) return;
+    aim = null;
+    const zoom = map.getZoom();
+    const message = { type: 'zoom', in: nextZoom(zoom, 1) !== undefined, out: nextZoom(zoom, -1) !== undefined };
+    if (JSON.stringify(message) === possible) return;
+    possible = JSON.stringify(message);
+    post(message);
   });
 
   // The style is built in, so the only thing that can be missing is the map data.
@@ -162,6 +202,7 @@ function start() {
       setCities: (cities) => {
         map.getSource('cities').setData(points(cities.map(({ people, ...place }) => place)));
         people.setPlaces(cities);
+        spots = cities.map(({ lat, lon }) => [lon, lat]);
       },
       setSelected: selectedPulse(map),
       setStill: (still) => document.body.classList.toggle('still', still),
@@ -173,14 +214,8 @@ function start() {
         found.remove();
         if (place) found.setLngLat([place.lon, place.lat]).addTo(map);
       },
-      // A little above the middle, clear of the sheet that covers the lower part.
-      goTo: ({ lat, lon, zoom }) => fly({ center: [lon, lat], zoom, offset: [0, -90], duration: FLY_MS }),
-      zoomOut: () => {
-        const zoom = ZOOM_STEPS.find((step) => step < map.getZoom() - 0.6) ?? 1.4;
-        const { lng, lat } = map.getCenter();
-        // The whole globe stays upright, as in keepUpright.
-        fly({ center: [lng, zoom < 2 ? clamp(lat, -35, 35) : lat], zoom, duration: FLY_MS / 2 });
-      },
+      goTo: ({ lat, lon, zoom }) => fly({ center: [lon, lat], zoom, offset: EYE, duration: FLY_MS }),
+      zoomBy,
       setTop: (pixels) => {
         top = pixels;
         document.documentElement.style.setProperty('--top', `${pixels}px`);
@@ -192,7 +227,7 @@ function start() {
   map.on('click', async ({ point: { x, y } }) => {
     if (!map.getLayer('cities')) return;
     const box = [[x - TAP_REACH, y - TAP_REACH], [x + TAP_REACH, y + TAP_REACH]];
-    const [hit] = map.queryRenderedFeatures(box, { layers: ['cities', 'place-names'] });
+    const [hit] = map.queryRenderedFeatures(box, { layers: ['cities', 'place-names'] }).filter((f) => faces(f.geometry.coordinates));
     if (!hit) return;
     const [lon, lat] = hit.geometry.coordinates;
     if (hit.properties.cluster) {
