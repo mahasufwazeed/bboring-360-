@@ -15,12 +15,12 @@
       "bundleIdentifier": "com.vijayshriram.boring360",
       "supportsTablet": true,
       "infoPlist": {
-        "NSMotionUsageDescription": "Allow Boring360 to use motion sensors for 360Â° gyroscope look."
+        "NSMotionUsageDescription": "Allow Boring360 to use motion sensors for 360° gyroscope look."
       }
     },
     "android": {
       "package": "com.boring360.app",
-      "versionCode": 14,
+      "versionCode": 23,
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#21422F",
@@ -32,18 +32,21 @@
       "blockedPermissions": [
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.ACTIVITY_RECOGNITION",
-        "android.permission.READ_MEDIA_IMAGES"
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION"
       ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      "./plugins/withOptionalLocation",
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow Boring360 to select overlapping photos for 360Â° stitching.",
-          "cameraPermission": "Allow Boring360 to capture overlapping photos for 360Â° stitching.",
+          "photosPermission": "Allow Boring360 to select overlapping photos for 360° stitching.",
+          "cameraPermission": "Allow Boring360 to capture overlapping photos for 360° stitching.",
           "microphonePermission": false
         }
       ],
@@ -51,7 +54,7 @@
         "expo-media-library",
         {
           "photosPermission": "Allow Boring360 to access your photo library.",
-          "savePhotosPermission": "Allow Boring360 to save stitched 360Â° panoramas to your gallery.",
+          "savePhotosPermission": "Allow Boring360 to save stitched 360° panoramas to your gallery.",
           "granularPermissions": [
             "photo"
           ]
@@ -61,7 +64,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow Boring360 to use your camera for guided 360Â° sphere capture.",
+          "cameraPermission": "Allow Boring360 to use your camera for guided 360° sphere capture.",
           "microphonePermission": false,
           "recordAudioAndroid": false,
           "barcodeScannerEnabled": false

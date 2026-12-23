@@ -1,19 +1,26 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   FlatList,
+  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
+import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CommentsSheet } from './CommentsSheet';
+import { CommunityGlobe, GLOBE_INK, GLOBE_SKY } from './CommunityGlobe';
+import { CommunityMap } from './CommunityMap';
+import { CommunityGridTile } from './CommunityGridTile';
 import { CommunityPostCard } from './CommunityPostCard';
 import { Avatar, PillButton } from './ui';
 import { SUPPORT_EMAIL } from '../config/appInfo';
@@ -31,6 +38,8 @@ import {
   sharePost,
   toggleLike,
 } from '../services/community';
+import { usePlacePositions } from '../services/geocoding';
+import { groupPosts, placePosts, type GlobeCity } from '../services/globePlaces';
 import { accentAlpha, colors, displayFont, SCREEN_PADDING, TAB_BAR_HEIGHT } from '../theme';
 import type { AppUserSession } from '../types';
 
@@ -40,10 +49,12 @@ interface ExploreScreenProps {
   onOpenProfile: () => void;
   onOpenLibrary: () => void;
   onOpenPost: (post: CommunityPost) => void;
+  /** True while the 360° viewer is open on top of this screen. */
+  covered: boolean;
 }
 
 /** Explore tab: the community feed (company server, shared with earlier versions of the app). */
-export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, onOpenPost }: ExploreScreenProps) {
+export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, onOpenPost, covered }: ExploreScreenProps) {
   const insets = useSafeAreaInsets();
   const isGuest = user.mode === 'guest';
   const [posts, setPosts] = useState<CommunityPost[]>([]);
@@ -55,6 +66,26 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
   const [query, setQuery] = useState('');
   const [hidden, setHidden] = useState<HiddenContent>({ users: [], posts: [] });
   const [commentsFor, setCommentsFor] = useState<CommunityPost | null>(null);
+  // The post opened from the grid, by id, so likes and deletes show at once.
+  const [openPostId, setOpenPostId] = useState<string | null>(null);
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const [view, setView] = useState<'grid' | 'globe' | 'map'>('grid');
+  const onGlobe = view !== 'grid'; // the globe and the map share their sky and show all places
+  const [mapCity, setMapCity] = useState<GlobeCity | null>(null);
+  const [headerHeight, setHeaderHeight] = useState(0);
+  const { width: windowWidth } = useWindowDimensions();
+  const tileWidth = Math.floor((windowWidth - GRID_GAP * (GRID_COLUMNS - 1)) / GRID_COLUMNS);
+  const tileHeight = Math.round((tileWidth * 4) / 3);
+
+  useEffect(() => {
+    let active = true;
+    void AccessibilityInfo.isReduceMotionEnabled().then((on) => active && setReduceMotion(on));
+    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, []);
 
   // Only the newest request may change the list (fast category taps, leaving the tab).
   const requestRef = useRef(0);
@@ -100,6 +131,25 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
       active = false;
     };
   }, []);
+
+  // The feed comes 20 posts at a time. The globe has no list to scroll, so it asks for more itself.
+  // It stops when a page brings nothing new.
+  const globeAskedAtRef = useRef(0);
+  useEffect(() => {
+    if (posts.length === 0) globeAskedAtRef.current = 0; // a fresh feed
+    if (!onGlobe || status !== 'idle' || error || reachedEndRef.current) return;
+    if (posts.length >= GLOBE_MAX_POSTS || globeAskedAtRef.current === posts.length) return;
+    globeAskedAtRef.current = posts.length;
+    void load('more', posts.length);
+  }, [onGlobe, status, error, posts.length, load]);
+
+  const showGlobe = () => {
+    // The globe shows every place, so a search or category left on in the grid must not empty it.
+    setSearch('');
+    setQuery('');
+    setCategory(undefined);
+    setView('globe');
+  };
 
   const updateHidden = (next: HiddenContent) => {
     setHidden(next);
@@ -189,22 +239,82 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
     ], { cancelable: true });
   };
 
-  const visiblePosts = posts.filter((p) => !hidden.users.includes(p.user_id) && !hidden.posts.includes(p.id));
+  const visiblePosts = useMemo(
+    () => posts.filter((p) => !hidden.users.includes(p.user_id) && !hidden.posts.includes(p.id)),
+    [posts, hidden]
+  );
   const hiddenCount = hidden.users.length + hidden.posts.length;
+  const openPost = visiblePosts.find((p) => p.id === openPostId) ?? null;
+  const openTile = useCallback((post: CommunityPost) => setOpenPostId(post.id), []);
+  const { placed, isSample } = useMemo(
+    () => (onGlobe ? placePosts(visiblePosts, status === 'loading') : { placed: [], isSample: false }),
+    [onGlobe, visiblePosts, status]
+  );
+  const placeTexts = useMemo(() => placed.map(({ text }) => text), [placed]);
+  const positions = usePlacePositions(placeTexts, onGlobe);
+  const { cities, places } = useMemo(() => groupPosts(placed, positions), [placed, positions]);
+  const backToGlobe = useCallback(() => setView('globe'), []);
+  const sheetCovered = covered || openPost !== null || commentsFor !== null;
 
   return (
-    <View style={styles.root}>
-      <View style={[styles.header, { paddingTop: insets.top + 22 }]}>
-        <View style={styles.headerText}>
-          <Text style={styles.kicker} accessibilityRole="header">
+    <View style={[styles.root, onGlobe && { backgroundColor: GLOBE_SKY }]}>
+      {onGlobe ? (
+        <>
+          <StatusBar style="dark" />
+          {view === 'globe' ? (
+          <CommunityGlobe
+            cities={cities}
+            isSample={isSample}
+            loading={status === 'loading'}
+            error={posts.length === 0 ? error : null}
+            onRetry={() => void load('loading')}
+            paused={sheetCovered}
+            reduceMotion={reduceMotion}
+            onOpenPost={openTile}
+            onShowGrid={() => setView('grid')}
+            onOpenMap={(cityId) => {
+              setMapCity(cities.find((city) => city.id === cityId) ?? null);
+              setView('map');
+            }}
+          />
+          ) : (
+          <CommunityMap
+            cities={cities}
+            isSample={isSample}
+            places={places}
+            startCity={mapCity}
+            top={headerHeight}
+            paused={sheetCovered}
+            reduceMotion={reduceMotion}
+            onOpenPost={openTile}
+            onShowGrid={() => setView('grid')}
+            onShowGlobe={backToGlobe}
+          />
+          )}
+        </>
+      ) : null}
+      <View style={[styles.header, { paddingTop: insets.top + 22 }, onGlobe && styles.headerOnGlobe]}
+        pointerEvents="box-none"
+        onLayout={(event) => setHeaderHeight(event.nativeEvent.layout.height)}
+      >
+        <View style={styles.headerText} pointerEvents="none">
+          <Text style={[styles.kicker, onGlobe && { color: GLOBE_INK }]} accessibilityRole="header">
             COMMUNITY
           </Text>
-          <Text style={styles.headerSub}>360° Creators & Stories</Text>
+          <Text style={[styles.headerSub, onGlobe && { color: GLOBE_INK }]}>360° Creators & Stories</Text>
         </View>
+        <Pressable
+          onPress={view === 'globe' ? () => setView('grid') : view === 'map' ? backToGlobe : showGlobe}
+          style={({ pressed }) => [styles.viewButton, pressed && { opacity: 0.6 }]}
+          accessibilityRole="button"
+          accessibilityLabel={view === 'globe' ? 'Show the grid' : 'Show the globe'}
+        >
+          <Ionicons name={view === 'globe' ? 'grid-outline' : 'earth'} size={24} color={onGlobe ? GLOBE_INK : colors.accent} />
+        </Pressable>
         {isGuest ? (
           <Pressable
             onPress={onSignIn}
-            style={({ pressed }) => [styles.signInPill, pressed && { opacity: 0.75 }]}
+            style={({ pressed }) => [styles.signInPill, onGlobe && { backgroundColor: GLOBE_INK }, pressed && { opacity: 0.75 }]}
             accessibilityRole="button"
             accessibilityLabel="Sign in"
           >
@@ -217,14 +327,18 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
         )}
       </View>
 
+      {onGlobe ? null : (
       <FlatList
         data={visiblePosts}
         keyExtractor={(post) => post.id}
+        numColumns={GRID_COLUMNS}
+        columnWrapperStyle={styles.row}
         contentContainerStyle={[styles.list, { paddingBottom: TAB_BAR_HEIGHT + Math.max(insets.bottom, 8) + 24 }]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        initialNumToRender={3}
+        initialNumToRender={12}
         windowSize={5}
+        removeClippedSubviews
         onEndReachedThreshold={0.6}
         onEndReached={() => {
           if (status === 'idle' && !error && !reachedEndRef.current && posts.length > 0) void load('more', posts.length);
@@ -316,16 +430,46 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
           </View>
         }
         renderItem={({ item }) => (
-          <CommunityPostCard
+          <CommunityGridTile
             post={item}
-            onOpen={onOpenPost}
-            onLike={(post) => void handleLike(post)}
-            onComments={setCommentsFor}
-            onShare={handleShare}
-            onMenu={handleMenu}
+            width={tileWidth}
+            height={tileHeight}
+            moving={!reduceMotion && openPost === null}
+            onPress={openTile}
           />
         )}
       />
+      )}
+
+      <Modal visible={openPost !== null} animationType="fade" transparent onRequestClose={() => setOpenPostId(null)}>
+        <View style={[styles.postBackdrop, { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 12) }]}>
+          <View style={styles.postBar}>
+            <Pressable
+              onPress={() => setOpenPostId(null)}
+              style={({ pressed }) => [styles.closeButton, pressed && { opacity: 0.7 }]}
+              accessibilityRole="button"
+              accessibilityLabel={`Back to the ${view}`}
+            >
+              <Ionicons name="close" size={26} color={colors.textPrimary} />
+            </Pressable>
+          </View>
+          <ScrollView contentContainerStyle={styles.postScroll} showsVerticalScrollIndicator={false}>
+            {openPost ? (
+              <CommunityPostCard
+                post={openPost}
+                onOpen={(post) => {
+                  setOpenPostId(null);
+                  onOpenPost(post);
+                }}
+                onLike={(post) => void handleLike(post)}
+                onComments={setCommentsFor}
+                onShare={handleShare}
+                onMenu={handleMenu}
+              />
+            ) : null}
+          </ScrollView>
+        </View>
+      </Modal>
 
       <CommentsSheet
         post={commentsFor}
@@ -343,6 +487,11 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
   );
 }
 
+const GRID_COLUMNS = 3;
+const GRID_GAP = 2;
+/** Enough to fill the planet without loading the whole feed. */
+const GLOBE_MAX_POSTS = 200;
+
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.canvas },
   header: {
@@ -354,7 +503,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.divider,
   },
-  headerText: { gap: 4 },
+  headerOnGlobe: { borderBottomWidth: 0 },
+  headerText: { flex: 1, gap: 4 },
+  viewButton: { width: 48, height: 48, marginRight: 4, alignItems: 'center', justifyContent: 'center' },
   kicker: { color: colors.textPrimary, fontSize: 24, fontWeight: '700', letterSpacing: 1.6 },
   headerSub: { color: colors.textSecondary, fontFamily: displayFont, fontSize: 16 },
   signInPill: {
@@ -368,8 +519,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   signInText: { color: colors.accent, fontSize: 16, fontWeight: '600' },
-  list: { flexGrow: 1, paddingHorizontal: SCREEN_PADDING - 8, gap: 16 },
-  filters: { paddingTop: 16, gap: 12 },
+  list: { flexGrow: 1, gap: GRID_GAP },
+  row: { gap: GRID_GAP },
+  filters: { paddingTop: 16, paddingBottom: 14 - GRID_GAP, paddingHorizontal: SCREEN_PADDING - 8, gap: 12 },
+  postBackdrop: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.88)', paddingHorizontal: SCREEN_PADDING - 8 },
+  postBar: { flexDirection: 'row', justifyContent: 'flex-end' },
+  closeButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  postScroll: { flexGrow: 1, justifyContent: 'center', paddingVertical: 12 },
   searchBox: {
     height: 48,
     flexDirection: 'row',
@@ -398,7 +554,7 @@ const styles = StyleSheet.create({
   messageTitle: { color: colors.textPrimary, fontFamily: displayFont, fontSize: 24 },
   messageBody: { color: colors.textSecondary, fontSize: 15, lineHeight: 22, textAlign: 'center' },
   cta: { marginTop: 8, alignSelf: 'stretch' },
-  footer: { gap: 8 },
+  footer: { gap: 8, paddingTop: 12, paddingHorizontal: SCREEN_PADDING - 8 },
   unhide: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   unhideText: { color: colors.textSecondary, fontSize: 14, textDecorationLine: 'underline' },
 });

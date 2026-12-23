@@ -301,7 +301,7 @@ export function ManageAccountScreen({
           disabled={busy}
           options={[
             { value: false, title: 'Only me', body: 'New captures stay in your Library. You choose what to publish.' },
-            { value: true, title: 'Everyone', body: 'Every finished 360° is posted to the community straight away, under your name.' },
+            { value: true, title: 'Everyone', body: 'When a 360° finishes, add its place and category, and it is posted to the community under your name.' },
           ]}
         />
         {newEveryone ? (

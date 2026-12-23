@@ -1,11 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Alert, Platform, ToastAndroid } from 'react-native';
 import { getFirebaseAuthInstance } from '../config/firebase';
 import type { SavedPanoramaItem } from '../types';
-import { canPublish, publishPanorama } from './community';
+import { canPublish } from './community';
 import { loadPreferences, setPreference } from './preferences';
 
-// Settings > Manage account > New panoramas. "Everyone" posts each finished scan to the community.
+// Settings > Manage account > New panoramas. "Everyone" offers each finished scan for the community,
+// asking for its place and category first.
 
 const DONE_KEY = '@boring360/auto_published_v1';
 const DONE_LIMIT = 100;
@@ -29,26 +29,40 @@ async function claim(jobId: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * Shows the publish sheet for a new scan, so the user adds its place and category, and resolves
+ * once the sheet closes. The app registers it; without one, new scans stay in the Library.
+ */
+type NewScanPrompt = (item: SavedPanoramaItem) => Promise<void>;
+
+let prompt: NewScanPrompt | null = null;
+
+export function setNewScanPrompt(next: NewScanPrompt | null): void {
+  prompt = next;
+}
+
 let queue: Promise<void> = Promise.resolve();
 
-/** Post newly finished scans when the signed-in user chose "Everyone". Never throws. */
+/**
+ * Offer newly finished scans for posting when the signed-in user chose "Everyone", one sheet at a
+ * time. Each scan is offered once: "Not now" leaves it in the Library. Never throws.
+ */
 export function autoPublish(items: SavedPanoramaItem[]): Promise<void> {
-  queue = queue.then(async () => {
-    const { autoPublishUid } = await loadPreferences();
-    for (const item of items) {
-      const uid = getFirebaseAuthInstance()?.currentUser?.uid;
-      if (!uid || uid !== autoPublishUid || !canPublish(item)) continue;
-      try {
-        if (!(await claim(item.jobId))) continue;
-        await publishPanorama(item, { title: item.title, description: '', category: 'all' });
-        if (Platform.OS === 'android') ToastAndroid.show('Posted to the community', ToastAndroid.LONG);
-      } catch {
-        Alert.alert(
-          'Not posted to the community',
-          'Your new 360° is saved in your Library. To post it, open its menu there and choose Publish to Community.'
-        );
+  queue = queue
+    .then(async () => {
+      const { autoPublishUid } = await loadPreferences();
+      for (const item of items) {
+        const uid = getFirebaseAuthInstance()?.currentUser?.uid;
+        const show = prompt;
+        if (!show || !uid || uid !== autoPublishUid || !canPublish(item)) continue;
+        try {
+          if (!(await claim(item.jobId))) continue;
+          await show(item);
+        } catch {
+          // The sheet shows its own errors; a scan it never showed is still in the Library.
+        }
       }
-    }
-  }).catch(() => {});
+    })
+    .catch(() => {});
   return queue;
 }

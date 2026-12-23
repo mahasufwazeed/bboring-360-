@@ -1,0 +1,19 @@
+{
+  "name": "toy-planet",
+  "private": true,
+  "type": "module",
+  "description": "Builds the Community globe page. Not part of the app: run it only to change the globe.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "all-the-cities": "3.1.0",
+    "d3-geo": "3.1.2",
+    "esbuild": "0.28.2",
+    "maplibre-gl": "6.23.1",
+    "puppeteer-core": "26.3.0",
+    "three": "0.188.0",
+    "topojson-client": "3.1.0",
+    "world-atlas": "2.0.2"
+  }
+}

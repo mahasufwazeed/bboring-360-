@@ -16,6 +16,17 @@ This is an engineering summary, not legal advice. Have counsel confirm it before
 | YuNet face detector | `weights/privacy/face_detection_yunet_2023mar.onnx` (OpenCV model zoo), used by `privacy_blur.py` | MIT | Yes |
 | LPD-YuNet plate detector | `weights/privacy/license_plate_detection_lpd_yunet_2023mar.onnx` (OpenCV model zoo, by watrix.ai), used by `privacy_blur.py` | Apache-2.0 | Yes |
 
+### Community globe (mobile app)
+
+| Component | Used for | Licence | Commercial use |
+|---|---|---|---|
+| three.js | Drawing the globe (`mobile/src/components/communityGlobeHtml.ts`) | MIT | Yes |
+| Natural Earth, through `world-atlas` | Shape of the land. No country borders are drawn | Public domain | Yes |
+| MapLibre GL JS | The community map (`mobile/src/components/communityMapHtml.ts`) | BSD-3-Clause | Yes. The notice stays in the built page |
+| OpenFreeMap | Map tiles, fonts and icons, loaded from tiles.openfreemap.org. The colours in `mobile/globe/map-style.json` are based on its "bright" style | Free public service, no key and no guarantee | Yes. Keep the credit on the map |
+| OpenStreetMap, through OpenMapTiles | Map data. No borders are drawn | ODbL (data), CC BY 4.0 (OpenMapTiles schema) | Yes. Credit OpenStreetMap contributors and OpenMapTiles on the map |
+| GeoNames, through `all-the-cities` | City names and coordinates (`mobile/src/services/cityList.ts`) | CC BY 4.0 (credit GeoNames) | Yes |
+
 ### LoFTR weights caveat
 
 The Apache-2.0 licence covers the LoFTR *code*. It does not say whether weights trained on ScanNet inherit

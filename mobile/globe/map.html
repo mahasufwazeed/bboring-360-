@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Community map</title>
+<style>/*MAPLIBRE_CSS*/</style>
+<style>
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
+#map { position: fixed; inset: 0; background: linear-gradient(#5FC8F5, #BDEBFF 62%, #E9F9FF); font-family: -apple-system, Roboto, "Segoe UI", sans-serif; }
+/* Sky behind the app's title and search box. It ends there, so it does not cover pins on the map. */
+#haze { position: fixed; inset: 0 0 auto; height: var(--top, 180px); pointer-events: none; background: linear-gradient(rgb(95, 200, 245) calc(100% - 18px), rgba(95, 200, 245, 0)); }
+/* OpenStreetMap asks for this credit to be easy to see. */
+#map .maplibregl-ctrl-top-left { top: var(--top, 180px); left: 14px; z-index: 3; }
+#map .maplibregl-ctrl-attrib { max-width: calc(100vw - 88px); margin: 0; padding: 2px 8px; border-radius: 99px; background: rgba(255, 255, 255, .8); font-size: 10.5px; }
+#map .maplibregl-ctrl-attrib a { color: #07422A; }
+/* People at street level (AvatarMarker in markers.js). The tip points at the spot on the map. */
+.person { width: 0; height: 0; cursor: pointer; }
+.person .pop { position: absolute; bottom: 0; width: 58px; margin-left: -29px; transform-origin: 50% 100%; animation: pop .55s cubic-bezier(.3, 1.5, .5, 1) both; transition: opacity .2s; }
+.person.leaving .pop { opacity: 0; }
+.person .float { animation: float 3.2s ease-in-out var(--wait) infinite; }
+.person .face { width: 50px; height: 50px; margin: 0 auto; border: 3px solid #A6EA3F; border-radius: 50%; overflow: hidden; background: #07422A; position: relative; z-index: 1; }
+.person .face svg, .person .face img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.person .tip { width: 12px; height: 12px; margin: -8px auto 2px; background: #A6EA3F; border-radius: 2px; transform: rotate(45deg); }
+.person .who { position: absolute; top: 100%; left: 50%; transform: translate(-50%, 4px); max-width: 98px; padding: 3px 8px; border-radius: 99px; background: #07422A; color: #fff; font-size: 11px; font-weight: 600; line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .2s; }
+.person.named { z-index: 2; }
+.person.named .who { opacity: 1; }
+.person .eyes { transform-origin: 24px 23px; animation: blink 5s var(--wait) infinite; }
+.person .hand { transform-origin: 40px 47px; animation: wave 9s ease-in-out var(--wait) infinite; }
+@keyframes pop { from { transform: scale(.2); opacity: 0; } }
+@keyframes float { 50% { transform: translateY(-4px); } }
+@keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 97.5% { transform: scaleY(.1); } }
+@keyframes wave { 0%, 78% { transform: translateY(16px); } 82% { transform: rotate(-14deg); } 86% { transform: rotate(12deg); } 90% { transform: rotate(-14deg); } 94% { transform: rotate(8deg); } 99%, 100% { transform: translateY(16px); } }
+/* A soft ring around the place whose posts are open. */
+.pulse { width: 0; height: 0; pointer-events: none; }
+.pulse i { position: absolute; width: 44px; height: 44px; margin: -22px; border-radius: 50%; background: rgba(166, 234, 63, .55); animation: pulse 2s ease-out infinite; }
+@keyframes pulse { from { transform: scale(.7); opacity: .9; } to { transform: scale(1.9); opacity: 0; } }
+/* Fewer animations when the phone asks for it, and none while something covers the map. */
+.still .person *, .still .pulse i { animation: none; }
+.still .person .hand { display: none; }
+.still .pulse i { opacity: .5; }
+</style>
+</head>
+<body>
+<div id="map"></div><div id="haze"></div>
+<script>/*SCRIPT*/</script>
+</body>
+</html>
