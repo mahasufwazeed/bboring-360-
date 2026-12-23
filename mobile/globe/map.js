@@ -18,6 +18,7 @@ const LIFT = ['interpolate', ['linear'], ['zoom'], 3, ['literal', [0, -24]], 6, 
 const ZOOM_STEPS = [1.4, 5, 11, 15, 17]; // the zoom buttons: globe, country, city, street, building
 const AIM_REACH = 140; // zooming in goes to a dot this many pixels away, rather than to empty map
 const EYE = [0, -90]; // where a place is shown: above the middle, clear of the sheet below
+const TAP_SLIP = 6; // pixels two fingers may slip and still be a tap, not a pinch
 const TAP_REACH = 14; // pixels around a finger tap that still count as a marker
 
 const post = (message) => window.ReactNativeWebView?.postMessage(JSON.stringify(message));
@@ -56,6 +57,43 @@ function keepUpright(center, zoom) {
   return { center, zoom: z };
 }
 
+/**
+ * A tap with two fingers zooms out one level. MapLibre also takes a short, quick pinch for such a tap
+ * (up to 30 pixels, half a second), so spreading two fingers a little zoomed out instead of in.
+ * It has no option for this; the fields are MapLibre's own (tap_zoom.ts), so check them when updating it.
+ */
+function pinchIsNoTap(map) {
+  const tap = map.doubleClickZoom._tapZoom?._zoomOut?.singleTap;
+  if (!tap) return;
+  const touchmove = tap.touchmove;
+  tap.touchmove = function (event, points, touches) {
+    touchmove.call(this, event, points, touches);
+    if (!this.centroid) return;
+    touches.forEach((touch, i) => {
+      const from = this.touches[touch.identifier];
+      if (from && points[i].dist(from) > TAP_SLIP) this.aborted = true;
+    });
+  };
+}
+
+/**
+ * MapLibre sorts out overlapping names only every 300 ms, so they pile up while zooming out. Then, and
+ * only then, it does so on every frame: that is slower, and not needed when zooming in or dragging.
+ * _fadeDuration is MapLibre's own field; the public option cannot change once the map runs.
+ */
+function keepNamesApart(map) {
+  const usual = map._fadeDuration;
+  let last = map.getZoom();
+  map.on('zoom', () => {
+    const zoom = map.getZoom();
+    if (zoom !== last) map._fadeDuration = zoom < last ? 0 : usual;
+    last = zoom;
+  });
+  map.on('zoomend', () => {
+    map._fadeDuration = usual;
+  });
+}
+
 function start() {
   setWorkerUrl(URL.createObjectURL(new Blob([workerCode], { type: 'text/javascript' })));
   const map = new MapView({
@@ -72,6 +110,8 @@ function start() {
     transformConstrain: keepUpright,
   });
   map.touchZoomRotate.disableRotation(); // north stays up
+  pinchIsNoTap(map);
+  keepNamesApart(map);
   map.addControl(new AttributionControl({ compact: false }), 'top-left');
 
   let flights = 0;
