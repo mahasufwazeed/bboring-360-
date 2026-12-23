@@ -13,7 +13,7 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 #haze { position: fixed; inset: 0 0 auto; height: var(--top, 180px); pointer-events: none; background: linear-gradient(rgb(95, 200, 245) calc(100% - 18px), rgba(95, 200, 245, 0)); }
 /* OpenStreetMap asks for this credit to be easy to see. */
 #map .maplibregl-ctrl-top-left { top: var(--top, 180px); left: 14px; z-index: 3; }
-#map .maplibregl-ctrl-attrib { margin: 0; padding: 2px 8px; border-radius: 99px; background: rgba(255, 255, 255, .8); font-size: 10.5px; }
+#map .maplibregl-ctrl-attrib { max-width: calc(100vw - 88px); margin: 0; padding: 2px 8px; border-radius: 99px; background: rgba(255, 255, 255, .8); font-size: 10.5px; }
 #map .maplibregl-ctrl-attrib a { color: #07422A; }
 /* People at street level (AvatarMarker in markers.js). The tip points at the spot on the map. */
 .person { width: 0; height: 0; cursor: pointer; }

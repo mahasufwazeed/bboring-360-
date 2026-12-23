@@ -3,9 +3,9 @@
 //
 // App -> page: window.__map.setCities([{ id, name, lat, lon, exact, count, people: [{ id, name, avatar, postId }] }]), .goTo({ lat, lon, zoom }),
 //              .setMe({ lat, lon, accuracy }), .setFound({ lat, lon } or null), .setTop(pixels),
-//              .setSelected({ lat, lon } or null), .setStill(true: no animation)
+//              .setSelected({ lat, lon } or null), .setStill(true: no animation), .zoomOut()
 // Page -> app: { type: 'ready' } | { type: 'city', id } | { type: 'post', id } | { type: 'offline' } | { type: 'online' }
-//              | { type: 'error', message }
+//              | { type: 'zoom', in: true when there is something to zoom out of } | { type: 'error', message }
 import { AttributionControl, Map as MapView, Marker, setWorkerUrl } from 'maplibre-gl';
 import workerCode from 'virtual:map-worker';
 import style from './map-style.json';
@@ -15,6 +15,7 @@ const FLY_MS = 1400;
 // Seen from far away a dot is as big as a country, so it stands above its spot, like a pin: Chennai's
 // dot is then over India, not over Sri Lanka. Up close it is centred on the spot.
 const LIFT = ['interpolate', ['linear'], ['zoom'], 3, ['literal', [0, -24]], 6, ['literal', [0, 0]]];
+const ZOOM_STEPS = [11, 5, 1.4]; // zooming out from a street: its city, its country, the globe
 const TAP_REACH = 14; // pixels around a finger tap that still count as a marker
 
 const post = (message) => window.ReactNativeWebView?.postMessage(JSON.stringify(message));
@@ -79,6 +80,13 @@ function start() {
   };
   map.on('moveend', (e) => {
     if (e.flight === flight) flight = 0;
+  });
+
+  let zoomedIn = false;
+  map.on('moveend', () => {
+    if (flight || map.getZoom() > 2 === zoomedIn) return;
+    zoomedIn = !zoomedIn;
+    post({ type: 'zoom', in: zoomedIn });
   });
 
   // The style is built in, so the only thing that can be missing is the map data.
@@ -167,6 +175,12 @@ function start() {
       },
       // A little above the middle, clear of the sheet that covers the lower part.
       goTo: ({ lat, lon, zoom }) => fly({ center: [lon, lat], zoom, offset: [0, -90], duration: FLY_MS }),
+      zoomOut: () => {
+        const zoom = ZOOM_STEPS.find((step) => step < map.getZoom() - 0.6) ?? 1.4;
+        const { lng, lat } = map.getCenter();
+        // The whole globe stays upright, as in keepUpright.
+        fly({ center: [lng, zoom < 2 ? clamp(lat, -35, 35) : lat], zoom, duration: FLY_MS / 2 });
+      },
       setTop: (pixels) => {
         top = pixels;
         document.documentElement.style.setProperty('--top', `${pixels}px`);

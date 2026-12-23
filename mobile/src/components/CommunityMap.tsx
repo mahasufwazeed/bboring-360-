@@ -30,7 +30,7 @@ const MAX_RESULTS = 6;
 const READY_TIMEOUT_MS = 15000;
 const SEARCH_HEIGHT = 48;
 
-type Message = { type?: string; id?: string };
+type Message = { type?: string; id?: string; in?: boolean };
 
 /** One line under the search box. */
 interface Result extends LatLon {
@@ -82,6 +82,7 @@ export function CommunityMap({
   const [openCityId, setOpenCityId] = useState<string | null>(startCity?.id ?? null);
   const [nearby, setNearby] = useState<{ title: string; closest: NearbyCity[] } | null>(null);
   const [locating, setLocating] = useState(false);
+  const [zoomedIn, setZoomedIn] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [searching, setSearching] = useState(false);
@@ -216,6 +217,7 @@ export function CommunityMap({
       return;
     }
     if (message.type === 'ready') setReady(true);
+    else if (message.type === 'zoom') setZoomedIn(message.in === true);
     else if (message.type === 'offline') setOffline(true);
     else if (message.type === 'online') setOffline(false);
     else if (message.type === 'error') setFailed(true);
@@ -230,6 +232,7 @@ export function CommunityMap({
   const restart = () => {
     startRef.current = openCity ?? null;
     setReady(false);
+    setZoomedIn(false);
     setFailed(false);
     setOffline(false);
     setAttempt((n) => n + 1);
@@ -271,6 +274,23 @@ export function CommunityMap({
         onRenderProcessGone={() => setFailed(true)}
         onContentProcessDidTerminate={restart}
       />
+
+      {zoomedIn ? (
+        <Pressable
+          onPress={() => {
+            Keyboard.dismiss();
+            setSearching(false);
+            setNotice(null);
+            closeSheet();
+            run('zoomOut()');
+          }}
+          style={({ pressed }) => [styles.locate, styles.zoomOut, { top: top + SEARCH_HEIGHT + 8 }, pressed && { opacity: 0.7 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Zoom out"
+        >
+          <Ionicons name="remove" size={26} color={colors.accent} />
+        </Pressable>
+      ) : null}
 
       <View style={[styles.search, { top }]} pointerEvents="box-none">
         <View style={styles.searchRow}>
@@ -468,6 +488,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  zoomOut: { position: 'absolute', right: 14 },
   results: { borderRadius: radii.lg, backgroundColor: colors.canvas, paddingVertical: 6 },
   result: { minHeight: 52, paddingHorizontal: 18, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 12 },
   resultPlace: { flex: 1 },
