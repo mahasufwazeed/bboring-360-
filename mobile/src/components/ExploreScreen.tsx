@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -15,8 +15,10 @@ import {
   View,
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
+import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CommentsSheet } from './CommentsSheet';
+import { CommunityGlobe, GLOBE_INK, GLOBE_SKY } from './CommunityGlobe';
 import { CommunityGridTile } from './CommunityGridTile';
 import { CommunityPostCard } from './CommunityPostCard';
 import { Avatar, PillButton } from './ui';
@@ -44,10 +46,12 @@ interface ExploreScreenProps {
   onOpenProfile: () => void;
   onOpenLibrary: () => void;
   onOpenPost: (post: CommunityPost) => void;
+  /** True while the 360° viewer is open on top of this screen. */
+  covered: boolean;
 }
 
 /** Explore tab: the community feed (company server, shared with earlier versions of the app). */
-export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, onOpenPost }: ExploreScreenProps) {
+export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, onOpenPost, covered }: ExploreScreenProps) {
   const insets = useSafeAreaInsets();
   const isGuest = user.mode === 'guest';
   const [posts, setPosts] = useState<CommunityPost[]>([]);
@@ -62,6 +66,8 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
   // The post opened from the grid, by id, so likes and deletes show at once.
   const [openPostId, setOpenPostId] = useState<string | null>(null);
   const [reduceMotion, setReduceMotion] = useState(false);
+  const [view, setView] = useState<'grid' | 'globe'>('grid');
+  const onGlobe = view === 'globe';
   const { width: windowWidth } = useWindowDimensions();
   const tileWidth = Math.floor((windowWidth - GRID_GAP * (GRID_COLUMNS - 1)) / GRID_COLUMNS);
   const tileHeight = Math.round((tileWidth * 4) / 3);
@@ -120,6 +126,25 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
       active = false;
     };
   }, []);
+
+  // The feed comes 20 posts at a time. The globe has no list to scroll, so it asks for more itself.
+  // It stops when a page brings nothing new.
+  const globeAskedAtRef = useRef(0);
+  useEffect(() => {
+    if (posts.length === 0) globeAskedAtRef.current = 0; // a fresh feed
+    if (!onGlobe || status !== 'idle' || error || reachedEndRef.current) return;
+    if (posts.length >= GLOBE_MAX_POSTS || globeAskedAtRef.current === posts.length) return;
+    globeAskedAtRef.current = posts.length;
+    void load('more', posts.length);
+  }, [onGlobe, status, error, posts.length, load]);
+
+  const showGlobe = () => {
+    // The globe shows every place, so a search or category left on in the grid must not empty it.
+    setSearch('');
+    setQuery('');
+    setCategory(undefined);
+    setView('globe');
+  };
 
   const updateHidden = (next: HiddenContent) => {
     setHidden(next);
@@ -209,24 +234,50 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
     ], { cancelable: true });
   };
 
-  const visiblePosts = posts.filter((p) => !hidden.users.includes(p.user_id) && !hidden.posts.includes(p.id));
+  const visiblePosts = useMemo(
+    () => posts.filter((p) => !hidden.users.includes(p.user_id) && !hidden.posts.includes(p.id)),
+    [posts, hidden]
+  );
   const hiddenCount = hidden.users.length + hidden.posts.length;
   const openPost = visiblePosts.find((p) => p.id === openPostId) ?? null;
   const openTile = useCallback((post: CommunityPost) => setOpenPostId(post.id), []);
 
   return (
-    <View style={styles.root}>
-      <View style={[styles.header, { paddingTop: insets.top + 22 }]}>
-        <View style={styles.headerText}>
-          <Text style={styles.kicker} accessibilityRole="header">
+    <View style={[styles.root, onGlobe && { backgroundColor: GLOBE_SKY }]}>
+      {onGlobe ? (
+        <>
+          <StatusBar style="dark" />
+          <CommunityGlobe
+            posts={visiblePosts}
+            loading={status === 'loading'}
+            error={posts.length === 0 ? error : null}
+            onRetry={() => void load('loading')}
+            paused={covered || openPost !== null || commentsFor !== null}
+            reduceMotion={reduceMotion}
+            onOpenPost={openTile}
+            onShowGrid={() => setView('grid')}
+          />
+        </>
+      ) : null}
+      <View style={[styles.header, { paddingTop: insets.top + 22 }, onGlobe && styles.headerOnGlobe]} pointerEvents="box-none">
+        <View style={styles.headerText} pointerEvents="none">
+          <Text style={[styles.kicker, onGlobe && { color: GLOBE_INK }]} accessibilityRole="header">
             COMMUNITY
           </Text>
-          <Text style={styles.headerSub}>360° Creators & Stories</Text>
+          <Text style={[styles.headerSub, onGlobe && { color: GLOBE_INK }]}>360° Creators & Stories</Text>
         </View>
+        <Pressable
+          onPress={onGlobe ? () => setView('grid') : showGlobe}
+          style={({ pressed }) => [styles.viewButton, pressed && { opacity: 0.6 }]}
+          accessibilityRole="button"
+          accessibilityLabel={onGlobe ? 'Show the grid' : 'Show the globe'}
+        >
+          <Ionicons name={onGlobe ? 'grid-outline' : 'earth'} size={24} color={onGlobe ? GLOBE_INK : colors.accent} />
+        </Pressable>
         {isGuest ? (
           <Pressable
             onPress={onSignIn}
-            style={({ pressed }) => [styles.signInPill, pressed && { opacity: 0.75 }]}
+            style={({ pressed }) => [styles.signInPill, onGlobe && { backgroundColor: GLOBE_INK }, pressed && { opacity: 0.75 }]}
             accessibilityRole="button"
             accessibilityLabel="Sign in"
           >
@@ -239,6 +290,7 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
         )}
       </View>
 
+      {onGlobe ? null : (
       <FlatList
         data={visiblePosts}
         keyExtractor={(post) => post.id}
@@ -350,6 +402,7 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
           />
         )}
       />
+      )}
 
       <Modal visible={openPost !== null} animationType="fade" transparent onRequestClose={() => setOpenPostId(null)}>
         <View style={[styles.postBackdrop, { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 12) }]}>
@@ -358,7 +411,7 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
               onPress={() => setOpenPostId(null)}
               style={({ pressed }) => [styles.closeButton, pressed && { opacity: 0.7 }]}
               accessibilityRole="button"
-              accessibilityLabel="Back to the grid"
+              accessibilityLabel={onGlobe ? 'Back to the globe' : 'Back to the grid'}
             >
               <Ionicons name="close" size={26} color={colors.textPrimary} />
             </Pressable>
@@ -399,6 +452,8 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
 
 const GRID_COLUMNS = 3;
 const GRID_GAP = 2;
+/** Enough to fill the planet without loading the whole feed. */
+const GLOBE_MAX_POSTS = 200;
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.canvas },
@@ -411,7 +466,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.divider,
   },
-  headerText: { gap: 4 },
+  headerOnGlobe: { borderBottomWidth: 0 },
+  headerText: { flex: 1, gap: 4 },
+  viewButton: { width: 48, height: 48, marginRight: 4, alignItems: 'center', justifyContent: 'center' },
   kicker: { color: colors.textPrimary, fontSize: 24, fontWeight: '700', letterSpacing: 1.6 },
   headerSub: { color: colors.textSecondary, fontFamily: displayFont, fontSize: 16 },
   signInPill: {

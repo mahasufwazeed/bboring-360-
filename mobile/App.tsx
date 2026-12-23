@@ -1033,6 +1033,7 @@ function StudioRoot() {
                 ) : activeScreen === 'explore' ? (
                   <ExploreScreen
                     user={user}
+                    covered={viewerVisible}
                     onSignIn={() => void handleSignOut()}
                     onOpenProfile={() => setActiveScreen('profile')}
                     onOpenLibrary={() => setActiveScreen('gallery')}
