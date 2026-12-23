@@ -136,5 +136,7 @@ export interface AppUserSession {
   uid: string;
   email: string | null;
   displayName: string | null;
+  /** The sign-in account's own picture (Google's), when it has one. */
+  photoURL: string | null;
   providerLabel: string;
 }

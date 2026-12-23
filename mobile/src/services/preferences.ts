@@ -10,11 +10,19 @@ export interface AppPreferences {
   autoPublishUid: string | null;
   /** The animated "How to scan" steps were played before a scan. */
   scanGuideSeen: boolean;
+  /** One fact or scanning tip a day as a notification. See dailyTips.ts. */
+  dailyTips: boolean;
 }
 
 const STORAGE_KEY = '@boring360/preferences';
 
-const DEFAULTS: AppPreferences = { hapticCues: true, captureHints: true, autoPublishUid: null, scanGuideSeen: false };
+const DEFAULTS: AppPreferences = {
+  hapticCues: true,
+  captureHints: true,
+  autoPublishUid: null,
+  scanGuideSeen: false,
+  dailyTips: true,
+};
 
 // Kept in memory so the capture screen can read it synchronously on every shot.
 let current: AppPreferences = { ...DEFAULTS };

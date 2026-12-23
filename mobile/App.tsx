@@ -39,6 +39,7 @@ import { needsEmailVerification } from './src/services/emailAuth';
 import { loadSlidesSeen, saveSlidesSeen } from './src/services/firstRun';
 import { removeProfilePhoto } from './src/services/profile';
 import { loadPreferences } from './src/services/preferences';
+import { syncDailyTips } from './src/services/dailyTips';
 import { getFirebaseAuthInstance } from './src/config/firebase';
 import { REQUIRE_SIGN_IN_TO_SCAN } from './src/config/variant';
 import {
@@ -107,6 +108,7 @@ const GUEST_USER: AppUserSession = {
   uid: 'guest-offline',
   email: null,
   displayName: 'Guest',
+  photoURL: null,
   providerLabel: 'Guest Access',
 };
 
@@ -118,6 +120,7 @@ function firebaseUserToSession(fbUser: User): AppUserSession {
     uid: fbUser.uid,
     email: fbUser.email,
     displayName: fbUser.displayName,
+    photoURL: fbUser.photoURL ?? fbUser.providerData?.find((p) => p.photoURL)?.photoURL ?? null,
     providerLabel,
   };
 }
@@ -270,7 +273,8 @@ function StudioRoot() {
 
   useEffect(() => {
     let active = true;
-    void loadPreferences();
+    // Refresh the next two weeks of daily tips (they are scheduled one day at a time).
+    void loadPreferences().then((prefs) => syncDailyTips(prefs.dailyTips));
     loadAiQuality().then((preset) => {
       if (active) setAiQuality(preset);
     });

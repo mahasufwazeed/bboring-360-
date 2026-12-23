@@ -43,10 +43,29 @@ export function userInitials(user: AppUserSession | null): string {
   return source.slice(0, 2).toUpperCase() || 'GU';
 }
 
+/** Google sends a 96 px picture; ask for one sharp enough for the biggest avatar. */
+function accountPhotoUri(url: string | null | undefined): string | null {
+  if (!url) return null;
+  return url.replace(/=s\d+(-c)?$/, '=s256-c');
+}
+
+/** The photo picked in the app, else the sign-in account's picture, else initials. */
 export function Avatar({ user, size = 52 }: { user: AppUserSession | null; size?: number }) {
-  const photo = useProfilePhoto(user?.uid);
+  const picked = useProfilePhoto(user?.uid);
+  const account = accountPhotoUri(user?.photoURL);
+  const [failedUri, setFailedUri] = React.useState<string | null>(null);
+  const photo = picked ?? (account !== failedUri ? account : null);
   if (photo) {
-    return <Image source={{ uri: photo }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
+    return (
+      <Image
+        source={{ uri: photo }}
+        style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: colors.accent }}
+        onError={() => {
+          if (photo === account) setFailedUri(account);
+        }}
+        accessibilityIgnoresInvertColors
+      />
+    );
   }
   return (
     <View style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]}>
