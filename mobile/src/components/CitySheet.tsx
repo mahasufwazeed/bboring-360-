@@ -71,7 +71,13 @@ export function CitySheet({
       subtitle={
         isSample
           ? 'Sample: newest posts, not from this city'
-          : `${city.posts.length} ${city.posts.length === 1 ? 'post' : 'posts'}`
+          : [
+              `${city.posts.length} ${city.posts.length === 1 ? 'post' : 'posts'}`,
+              // On the map, say whether this is the spot itself or only its city.
+              city.town === null ? 'exact spot not known' : city.town !== city.name ? city.town : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')
       }
       bottom={bottom}
       onClose={onClose}

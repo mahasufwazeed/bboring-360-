@@ -1,16 +1,23 @@
 import { SHOW_DEV_SETTINGS } from '../config/variant';
 import { CITY_LIST } from './cityList';
 import type { CommunityPost } from './community';
+import type { PlacePositions } from './geocoding';
 
-// Puts community posts on the globe. Posts carry only the place text their author typed
-// ("Marina Beach, Chennai"), never coordinates, so a post is shown at its city's centre.
+// Puts community posts on the globe and the map. Posts carry only the place text their author typed
+// ("Marina Beach, Chennai"), never coordinates. The globe shows them by city. The map shows them at
+// the spot itself when geocoding.ts is sure of it, and otherwise at the city's centre.
 
-export interface GlobeCity {
-  id: string;
-  name: string;
+export interface LatLon {
   lat: number;
   lon: number;
+}
+
+export interface GlobeCity extends LatLon {
+  id: string;
+  name: string;
   posts: CommunityPost[];
+  /** On the map: the town around the spot, or null for posts that name only a town. */
+  town?: string | null;
 }
 
 type Place = [name: string, lat: number, lon: number];
@@ -70,7 +77,7 @@ const ALIASES: Record<string, string> = {
 };
 
 /** "São Paulo " -> "sao paulo" */
-function normalize(text: string): string {
+export function normalize(text: string): string {
   return text
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
@@ -125,21 +132,23 @@ export function searchCities(text: string, limit = 5): NamedPlace[] {
   return [...places.values()].slice(0, limit);
 }
 
+export function distanceKm(a: LatLon, b: LatLon): number {
+  const rad = Math.PI / 180;
+  const h =
+    Math.sin(((a.lat - b.lat) * rad) / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((a.lon - b.lon) * rad) / 2) ** 2;
+  return 12742 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
 export interface NearbyCity {
   city: GlobeCity;
   km: number;
 }
 
-/** The cities with posts closest to a position. */
-export function nearestCities(cities: GlobeCity[], me: { lat: number; lon: number }, limit = 4): NearbyCity[] {
-  const rad = Math.PI / 180;
+/** The places with posts closest to a position. */
+export function nearestCities(cities: GlobeCity[], me: LatLon, limit = 4): NearbyCity[] {
   return cities
-    .map((city) => {
-      const a =
-        Math.sin(((city.lat - me.lat) * rad) / 2) ** 2 +
-        Math.cos(me.lat * rad) * Math.cos(city.lat * rad) * Math.sin(((city.lon - me.lon) * rad) / 2) ** 2;
-      return { city, km: Math.round(12742 * Math.asin(Math.min(1, Math.sqrt(a)))) };
-    })
+    .map((city) => ({ city, km: distanceKm(city, me) }))
     .sort((a, b) => a.km - b.km)
     .slice(0, limit);
 }
@@ -163,35 +172,58 @@ export function findCity(text: string | null | undefined): Omit<GlobeCity, 'post
   return null;
 }
 
-/** Posts grouped by city, in feed order. Posts whose place names no known city are left out. */
-export function groupByCity(posts: CommunityPost[]): GlobeCity[] {
+type PlacedPost = { post: CommunityPost; text: string };
+
+function addTo(groups: Map<string, GlobeCity>, group: Omit<GlobeCity, 'posts'>, post: CommunityPost) {
+  const known = groups.get(group.id);
+  if (!known) groups.set(group.id, { ...group, posts: [post] });
+  else if (!known.posts.includes(post)) known.posts.push(post);
+}
+
+/** Posts in feed order, by city for the globe and by spot for the map. Posts that name no known place are left out. */
+export function groupPosts(placed: PlacedPost[], positions: PlacePositions): { cities: GlobeCity[]; places: GlobeCity[] } {
   const cities = new Map<string, GlobeCity>();
-  for (const post of posts) {
-    const city = findCity(post.location_name);
+  const places = new Map<string, GlobeCity>();
+  for (const { post, text } of placed) {
+    const position = positions[text] ?? null;
+    let city = findCity(text);
+    // "London, Ontario": the full address knows better than the city's name alone.
+    if (position && (!city || distanceKm(city, position) > 100)) {
+      city = { id: `town:${position.town}:${Math.round(position.lat)},${Math.round(position.lon)}`, name: position.town, lat: position.lat, lon: position.lon };
+    }
     if (!city) continue;
-    const known = cities.get(city.id);
-    if (known) known.posts.push(post);
-    else cities.set(city.id, { ...city, posts: [post] });
+    addTo(cities, city, post);
+    if (position?.exact) {
+      const { lat, lon, name, town } = position;
+      addTo(places, { id: `spot:${lat.toFixed(4)},${lon.toFixed(4)}`, name, lat, lon, town }, post);
+    } else {
+      addTo(places, { ...city, id: `area:${city.id}`, town: null }, post);
+    }
   }
-  return [...cities.values()];
+  return { cities: [...cities.values()], places: [...places.values()] };
 }
 
-const SAMPLE_CITIES = ['Chennai', 'Dubai', 'Singapore', 'London', 'Tokyo', 'Nairobi', 'New York', 'São Paulo', 'Sydney'];
+/** Test builds only: the newest posts under these places, for trying the globe before posts have places. */
+const SAMPLE_PLACES = [
+  'Marina Beach, Chennai',
+  'Kapaleeshwarar Temple, Chennai',
+  'Chennai',
+  'Gateway of India, Mumbai',
+  'Charminar, Hyderabad',
+  'Burj Khalifa, Dubai',
+  'Tower Bridge, London',
+  'Tokyo Tower, Tokyo',
+  'Sydney Opera House, Sydney',
+  'Singapore',
+  'Nairobi',
+  'New York',
+  'São Paulo',
+];
 
-/** What the globe and the map show. Test builds get sample cities until a post names a real one. */
-export function citiesToShow(posts: CommunityPost[], loading: boolean): { cities: GlobeCity[]; isSample: boolean } {
-  const cities = groupByCity(posts);
-  const isSample = SHOW_DEV_SETTINGS && !loading && cities.length === 0 && posts.length > 0;
-  return { cities: isSample ? sampleCities(posts) : cities, isSample };
-}
-
-/** Test builds only: the newest posts under sample cities, for trying the globe before posts have places. */
-function sampleCities(posts: CommunityPost[]): GlobeCity[] {
-  if (posts.length === 0) return [];
-  return SAMPLE_CITIES.flatMap((name, i) => {
-    const city = findCity(name);
-    if (!city) return [];
-    const first = i % posts.length;
-    return [{ ...city, posts: [...posts.slice(first), ...posts.slice(0, first)].slice(0, 6) }];
-  });
+/** The posts with the place text to show them at. Test builds use sample places until a post names a real one. */
+export function placePosts(posts: CommunityPost[], loading: boolean): { placed: PlacedPost[]; isSample: boolean } {
+  const placed = posts.flatMap((post) => (post.location_name?.trim() ? [{ post, text: post.location_name.trim() }] : []));
+  const isSample = SHOW_DEV_SETTINGS && !loading && posts.length > 0 && !placed.some(({ text }) => findCity(text));
+  if (!isSample) return { placed, isSample };
+  return { placed: SAMPLE_PLACES.map((text, i) => ({ post: posts[i % posts.length], text })), isSample };
 }

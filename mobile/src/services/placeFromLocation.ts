@@ -18,10 +18,10 @@ async function findPosition() {
   return position;
 }
 
-/** Roughly where the phone is, for use on the phone only. */
-export async function currentPosition(): Promise<{ lat: number; lon: number }> {
-  const { latitude, longitude } = (await findPosition()).coordinates;
-  return { lat: latitude, lon: longitude };
+/** Roughly where the phone is, for use on the phone only. `accuracy` is how far off it may be, in metres. */
+export async function currentPosition(): Promise<{ lat: number; lon: number; accuracy: number }> {
+  const { coordinates, horizontalAccuracy } = await findPosition();
+  return { lat: coordinates.latitude, lon: coordinates.longitude, accuracy: horizontalAccuracy ?? 3000 };
 }
 
 export async function placeFromLocation(): Promise<string> {

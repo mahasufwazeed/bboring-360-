@@ -1,13 +1,15 @@
 // The Community map: MapLibre with OpenFreeMap tiles, a globe when zoomed out and streets when
 // zoomed in. Runs inside the app's WebView; see src/components/CommunityMap.tsx.
 //
-// App -> page: window.__map.setCities([{ id, lat, lon, count }]), .goTo({ lat, lon, zoom }),
-//              .setMe({ lat, lon }), .setTop(pixels)
-// Page -> app: { type: 'ready' } | { type: 'city', id } | { type: 'offline' } | { type: 'online' }
+// App -> page: window.__map.setCities([{ id, name, lat, lon, exact, count, people: [{ id, name, avatar, postId }] }]), .goTo({ lat, lon, zoom }),
+//              .setMe({ lat, lon, accuracy }), .setFound({ lat, lon } or null), .setTop(pixels),
+//              .setSelected({ lat, lon } or null), .setStill(true: no animation)
+// Page -> app: { type: 'ready' } | { type: 'city', id } | { type: 'post', id } | { type: 'offline' } | { type: 'online' }
 //              | { type: 'error', message }
-import { AttributionControl, Map as MapView, setWorkerUrl } from 'maplibre-gl';
+import { AttributionControl, Map as MapView, Marker, setWorkerUrl } from 'maplibre-gl';
 import workerCode from 'virtual:map-worker';
 import style from './map-style.json';
+import { addPlaceMarkers, avatarLayer, selectedPulse } from './markers.js';
 
 const FLY_MS = 1400;
 const TAP_REACH = 14; // pixels around a finger tap that still count as a marker
@@ -22,6 +24,17 @@ const points = (list) => ({
     geometry: { type: 'Point', coordinates: [lon, lat] },
   })),
 });
+
+/** A circle on the ground: the phone knows only roughly where it is, so a dot alone would mislead. */
+function area({ lat, lon, accuracy }) {
+  const ring = Array.from({ length: 65 }, (_, i) => {
+    const angle = (i / 64) * Math.PI * 2;
+    const north = (Math.sin(angle) * accuracy) / 111320;
+    const east = (Math.cos(angle) * accuracy) / (111320 * Math.max(0.05, Math.cos((lat * Math.PI) / 180)));
+    return [lon + east, lat + north];
+  });
+  return { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] } };
+}
 
 /** The newest flight still in the air, or 0. */
 let flight = 0;
@@ -84,11 +97,13 @@ function start() {
       type: 'geojson',
       data: points([]),
       cluster: true, // MapLibre groups the markers with Supercluster
-      clusterRadius: 46,
-      clusterMaxZoom: 10,
+      clusterRadius: 52,
+      clusterMaxZoom: 16,
       clusterProperties: { sum: ['+', ['get', 'count']] },
     });
     map.addSource('me', { type: 'geojson', data: points([]) });
+    map.addSource('me-area', { type: 'geojson', data: points([]) });
+    map.addLayer({ id: 'me-area', type: 'fill', source: 'me-area', paint: { 'fill-color': '#1E6BFF', 'fill-opacity': 0.14 } });
     const total = ['coalesce', ['get', 'sum'], ['get', 'count']];
     map.addLayer({
       id: 'cities',
@@ -103,7 +118,7 @@ function start() {
       },
     });
     map.addLayer({
-      id: 'city-counts',
+      id: 'cities-counts',
       type: 'symbol',
       source: 'cities',
       layout: {
@@ -115,15 +130,30 @@ function start() {
       },
       paint: { 'text-color': '#A6EA3F' },
     });
+    addPlaceMarkers(map, 'cities');
     map.addLayer({
       id: 'me',
       type: 'circle',
       source: 'me',
       paint: { 'circle-color': '#1E6BFF', 'circle-radius': 8, 'circle-stroke-width': 3, 'circle-stroke-color': '#fff' },
     });
+    const found = new Marker({ color: '#E5484D', anchor: 'bottom' });
+    const setPeople = avatarLayer(map, { source: 'cities', dots: 'cities', onTap: ({ postId }) => post({ type: 'post', id: postId }) });
     window.__map = {
-      setCities: (cities) => map.getSource('cities').setData(points(cities)),
-      setMe: (place) => map.getSource('me').setData(points([place])),
+      setCities: (cities) => {
+        map.getSource('cities').setData(points(cities.map(({ people, ...place }) => place)));
+        setPeople(cities);
+      },
+      setSelected: selectedPulse(map),
+      setStill: (still) => document.body.classList.toggle('still', still),
+      setMe: (place) => {
+        map.getSource('me').setData(points([place]));
+        map.getSource('me-area').setData(area(place));
+      },
+      setFound: (place) => {
+        found.remove();
+        if (place) found.setLngLat([place.lon, place.lat]).addTo(map);
+      },
       // A little above the middle, clear of the sheet that covers the lower part.
       goTo: ({ lat, lon, zoom }) => fly({ center: [lon, lat], zoom, offset: [0, -90], duration: FLY_MS }),
       setTop: (pixels) => document.documentElement.style.setProperty('--top', `${pixels}px`),
@@ -134,7 +164,7 @@ function start() {
   map.on('click', async ({ point: { x, y } }) => {
     if (!map.getLayer('cities')) return;
     const box = [[x - TAP_REACH, y - TAP_REACH], [x + TAP_REACH, y + TAP_REACH]];
-    const [hit] = map.queryRenderedFeatures(box, { layers: ['cities'] });
+    const [hit] = map.queryRenderedFeatures(box, { layers: ['cities', 'place-names'] });
     if (!hit) return;
     const [lon, lat] = hit.geometry.coordinates;
     if (hit.properties.cluster) {

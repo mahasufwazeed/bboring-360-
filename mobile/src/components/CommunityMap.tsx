@@ -18,22 +18,38 @@ import { GLOBE_INK, GLOBE_SKY } from './CommunityGlobe';
 import { COMMUNITY_MAP_HTML } from './communityMapHtml';
 import { PillButton } from './ui';
 import type { CommunityPost } from '../services/community';
-import { nearestCities, searchCities, type GlobeCity, type NamedPlace, type NearbyCity } from '../services/globePlaces';
+import { usePlaceSearch, type FoundPlace } from '../services/geocoding';
+import { nearestCities, normalize, searchCities, type GlobeCity, type LatLon, type NearbyCity } from '../services/globePlaces';
 import { currentPosition } from '../services/placeFromLocation';
 import { colors, radii, TAB_BAR_HEIGHT } from '../theme';
 
 const PAGE_URL = 'https://localhost/';
 const CITY_ZOOM = 10;
+const SPOT_ZOOM = 15;
+const MAX_RESULTS = 6;
 const READY_TIMEOUT_MS = 15000;
 const SEARCH_HEIGHT = 48;
 
 type Message = { type?: string; id?: string };
 
+/** One line under the search box. */
+interface Result extends LatLon {
+  id: string;
+  name: string;
+  detail: string;
+  zoom: number;
+  /** Set when it has posts. */
+  withPosts?: GlobeCity;
+}
+
 interface CommunityMapProps {
+  /** The posts by city, for searching. */
   cities: GlobeCity[];
+  /** The posts where they were taken, or at their city when that is not known. */
+  places: GlobeCity[];
   isSample: boolean;
   /** City to open at the start, when coming from its sheet on the globe. */
-  startCityId: string | null;
+  startCity: GlobeCity | null;
   /** Height of the app's title, which lies over the map. */
   top: number;
   /** True while something covers the map: the photos in the sheet then stop moving. */
@@ -47,8 +63,9 @@ interface CommunityMapProps {
 /** The community on a real map, from the whole globe down to streets. The page is built in mobile/globe (map.js). */
 export function CommunityMap({
   cities,
+  places,
   isSample,
-  startCityId,
+  startCity,
   top,
   paused,
   reduceMotion,
@@ -62,16 +79,17 @@ export function CommunityMap({
   const [failed, setFailed] = useState(false);
   const [offline, setOffline] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [openCityId, setOpenCityId] = useState<string | null>(startCityId);
-  const [nearby, setNearby] = useState<NearbyCity[] | null>(null);
+  const [openCityId, setOpenCityId] = useState<string | null>(startCity?.id ?? null);
+  const [nearby, setNearby] = useState<{ title: string; closest: NearbyCity[] } | null>(null);
   const [locating, setLocating] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [searching, setSearching] = useState(false);
 
-  const openCity = cities.find((city) => city.id === openCityId) ?? null;
-  const found = searching ? searchCities(text) : [];
-  const nothingFound = searching && text.trim().length > 2 && found.length === 0;
+  const openCity = [...places, ...cities].find((city) => city.id === openCityId) ?? null;
+  const online = usePlaceSearch(text, searching);
+  const found = searching ? mergeResults(text, places, cities, online.result) : [];
+  const nothingFound = searching && text.trim().length > 2 && found.length === 0 && !online.busy;
 
   const run = useCallback((call: string) => webViewRef.current?.injectJavaScript(`window.__map.${call}; true;`), []);
   const goTo = useCallback(
@@ -79,7 +97,17 @@ export function CommunityMap({
     [run]
   );
 
-  const markers = JSON.stringify(cities.map(({ id, lat, lon, posts }) => ({ id, lat, lon, count: posts.length })));
+  const markers = JSON.stringify(
+    places.map(({ id, name, lat, lon, town, posts }) => ({
+      id,
+      name,
+      lat,
+      lon,
+      exact: Boolean(town),
+      count: posts.length,
+      people: town ? peopleOf(posts) : [],
+    }))
+  );
   useEffect(() => {
     if (ready) run(`setCities(${markers})`);
   }, [ready, markers, run]);
@@ -87,8 +115,16 @@ export function CommunityMap({
     if (ready) run(`setTop(${top + SEARCH_HEIGHT + 16})`);
   }, [ready, top, run]);
 
+  useEffect(() => {
+    if (ready) run(`setStill(${reduceMotion || paused})`);
+  }, [ready, reduceMotion, paused, run]);
+  const selected = openCity ? JSON.stringify({ lat: openCity.lat, lon: openCity.lon }) : 'null';
+  useEffect(() => {
+    if (ready) run(`setSelected(${selected})`);
+  }, [ready, selected, run]);
+
   // Coming from a city on the globe: fly there once.
-  const startRef = useRef(cities.find((city) => city.id === startCityId) ?? null);
+  const startRef = useRef(startCity);
   useEffect(() => {
     if (!ready || !startRef.current) return;
     goTo(startRef.current);
@@ -104,23 +140,24 @@ export function CommunityMap({
   const showCity = (city: GlobeCity) => {
     setNearby(null);
     setOpenCityId(city.id);
-    goTo(city);
+    goTo(city, city.town ? SPOT_ZOOM : CITY_ZOOM);
   };
 
-  const showPlace = (place: NamedPlace) => {
+  const showPlace = (place: Result) => {
     Keyboard.dismiss();
     setSearching(false);
     setText(place.name);
     setNotice(null);
-    const withPosts = cities.find((city) => city.id === place.id);
-    if (withPosts) {
-      showCity(withPosts);
+    if (place.withPosts) {
+      run('setFound(null)');
+      showCity(place.withPosts);
       return;
     }
-    setNearby(null);
+    // Nothing there yet: mark the place and offer the closest 360°s.
     setOpenCityId(null);
-    goTo(place);
-    setNotice(`No 360°s in ${place.name} yet`);
+    goTo(place, place.zoom);
+    run(`setFound(${JSON.stringify({ lat: place.lat, lon: place.lon })})`);
+    setNearby({ title: place.name, closest: nearestCities(places, place) });
   };
 
   // The position is only used here on the phone: to draw the dot and sort the cities.
@@ -131,12 +168,13 @@ export function CommunityMap({
     setNotice(null);
     setOpenCityId(null);
     setNearby(null);
+    run('setFound(null)');
     setLocating(true);
     try {
       const me = await currentPosition();
       run(`setMe(${JSON.stringify(me)})`);
-      goTo(me, 9);
-      setNearby(nearestCities(cities, me));
+      goTo(me, 11);
+      setNearby({ title: 'Near you', closest: nearestCities(places, me) });
     } catch {
       setNotice("Couldn't find where you are. Check that location is on, or search for a city.");
     } finally {
@@ -147,7 +185,8 @@ export function CommunityMap({
   const closeSheet = useCallback(() => {
     setOpenCityId(null);
     setNearby(null);
-  }, []);
+    run('setFound(null)');
+  }, [run]);
 
   // Android back closes the search, then the sheet, then goes back to the globe.
   const sheetOpen = openCity !== null || nearby !== null;
@@ -170,7 +209,12 @@ export function CommunityMap({
     } catch {
       return;
     }
-    const city = message.type === 'city' ? cities.find((c) => c.id === message.id) : undefined;
+    const city = message.type === 'city' ? places.find((c) => c.id === message.id) : undefined;
+    if (message.type === 'post') {
+      const post = places.flatMap((place) => place.posts).find((p) => p.id === message.id);
+      if (post) onOpenPost(post);
+      return;
+    }
     if (message.type === 'ready') setReady(true);
     else if (message.type === 'offline') setOffline(true);
     else if (message.type === 'online') setOffline(false);
@@ -184,7 +228,7 @@ export function CommunityMap({
   };
 
   const restart = () => {
-    startRef.current = openCity;
+    startRef.current = openCity ?? null;
     setReady(false);
     setFailed(false);
     setOffline(false);
@@ -240,18 +284,20 @@ export function CommunityMap({
               }}
               onFocus={() => setSearching(true)}
               onSubmitEditing={() => found[0] && showPlace(found[0])}
-              placeholder="Search for a city"
+              placeholder="Search any place"
               placeholderTextColor={colors.textSecondary}
               returnKeyType="search"
               autoCorrect={false}
               style={styles.input}
-              accessibilityLabel="Search for a city"
+              accessibilityLabel="Search any place"
             />
+            {online.busy ? <ActivityIndicator size="small" color={colors.textSecondary} /> : null}
             {text ? (
               <Pressable
                 onPress={() => {
                   setText('');
                   setNotice(null);
+                  closeSheet();
                 }}
                 hitSlop={12}
                 accessibilityRole="button"
@@ -280,11 +326,24 @@ export function CommunityMap({
                 style={({ pressed }) => [styles.result, pressed && { opacity: 0.7 }]}
                 accessibilityRole="button"
               >
-                <Text style={styles.resultText}>{place.name}</Text>
-                <Text style={styles.resultCount}>{countLabel(cities.find((city) => city.id === place.id)?.posts.length ?? 0)}</Text>
+                <View style={styles.resultPlace}>
+                  <Text style={styles.resultText} numberOfLines={1}>
+                    {place.name}
+                  </Text>
+                  {place.detail ? (
+                    <Text style={styles.resultDetail} numberOfLines={1}>
+                      {place.detail}
+                    </Text>
+                  ) : null}
+                </View>
+                {place.withPosts ? <Text style={styles.resultPosts}>{countLabel(place.withPosts.posts.length)}</Text> : null}
               </Pressable>
             ))}
-            {nothingFound ? <Text style={styles.noResult}>No city with that name. Try a bigger city nearby.</Text> : null}
+            {nothingFound ? (
+              <Text style={styles.noResult}>
+                {online.failed ? 'Place search needs the internet. Try again in a moment.' : 'No place with that name. Check the spelling, or add the city.'}
+              </Text>
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -300,24 +359,29 @@ export function CommunityMap({
         />
       ) : nearby ? (
         <PlaceSheet
-          title="Near you"
-          subtitle={nearby.length === 0 ? 'No 360°s on the map yet' : isSample ? 'Sample cities, for testing' : 'Closest cities with 360°s'}
+          title={nearby.title}
+          subtitle={nearby.closest.length === 0 ? 'No 360°s on the map yet' : isSample ? 'Closest 360°s (samples, for testing)' : 'Closest 360°s'}
           bottom={bottom}
           onClose={closeSheet}
         >
-          {nearby.map(({ city, km }) => (
+          {nearby.closest.map(({ city, km }) => (
             <Pressable
               key={city.id}
-              onPress={() => showCity(city)}
+              onPress={() => {
+                run('setFound(null)');
+                showCity(city);
+              }}
               style={({ pressed }) => [styles.near, pressed && { opacity: 0.7 }]}
               accessibilityRole="button"
             >
-              <Text style={styles.resultText}>{city.name}</Text>
-              <Text style={styles.resultCount}>{`${km < 5 ? 'Here' : `About ${km} km`} · ${countLabel(city.posts.length)}`}</Text>
+              <Text style={[styles.resultText, styles.resultPlace]} numberOfLines={1}>
+                {city.name}
+              </Text>
+              <Text style={styles.resultCount}>{`${distanceLabel(km)} · ${countLabel(city.posts.length)}`}</Text>
             </Pressable>
           ))}
         </PlaceSheet>
-      ) : !ready || offline || notice || cities.length === 0 ? (
+      ) : !ready || offline || notice || places.length === 0 ? (
         <View style={[styles.hint, { bottom }]} pointerEvents="box-none">
           {!ready ? (
             <ActivityIndicator color={GLOBE_INK} />
@@ -335,8 +399,46 @@ export function CommunityMap({
   );
 }
 
+/** Who posted at a place, newest first, each with their newest post there. */
+function peopleOf(posts: CommunityPost[]) {
+  const people = new Map<string, { id: string; name: string; avatar: string | null; postId: string }>();
+  for (const post of posts) {
+    if (people.has(post.user_id)) continue;
+    people.set(post.user_id, { id: post.user_id, name: post.user_name, avatar: post.user_avatar || null, postId: post.id });
+  }
+  return [...people.values()].slice(0, 3);
+}
+
 function countLabel(count: number): string {
-  return count === 0 ? 'No posts' : `${count} ${count === 1 ? 'post' : 'posts'}`;
+  return `${count} ${count === 1 ? 'post' : 'posts'}`;
+}
+
+function distanceLabel(km: number): string {
+  return km < 1 ? 'Under 1 km' : `${km < 10 ? km.toFixed(1) : Math.round(km).toLocaleString('en')} km`;
+}
+
+/** Places with posts first, then cities the app knows, then what the phone's place lookup found. */
+function mergeResults(text: string, places: GlobeCity[], cities: GlobeCity[], online: FoundPlace | null): Result[] {
+  const typed = normalize(text);
+  if (typed.length < 2) return [];
+  const results: Result[] = [];
+  for (const place of places) {
+    if (place.town && ` ${normalize(`${place.name} ${place.town}`)}`.includes(` ${typed}`)) {
+      results.push({ ...place, detail: place.town, zoom: SPOT_ZOOM, withPosts: place });
+    }
+  }
+  for (const city of cities) {
+    if (normalize(city.name).startsWith(typed)) results.push({ ...city, detail: '', zoom: CITY_ZOOM, withPosts: city });
+  }
+  for (const city of searchCities(text)) {
+    const withPosts = cities.find((c) => c.id === city.id); // "madras" finds Chennai
+    if (!results.some((r) => r.id === city.id)) results.push({ ...city, detail: '', zoom: CITY_ZOOM, withPosts });
+  }
+  // A name that is already listed is not repeated.
+  const isListed = online !== null && results.some((r) => normalize(r.name) === normalize(online.name));
+  const listed = results.sort((a, b) => Number(Boolean(b.withPosts)) - Number(Boolean(a.withPosts))).slice(0, MAX_RESULTS - 1);
+  if (online && !isListed) listed.push({ ...online, id: 'found', detail: online.address, zoom: SPOT_ZOOM });
+  return listed;
 }
 
 const styles = StyleSheet.create({
@@ -367,11 +469,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   results: { borderRadius: radii.lg, backgroundColor: colors.canvas, paddingVertical: 6 },
-  result: { minHeight: 48, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  result: { minHeight: 52, paddingHorizontal: 18, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  resultPlace: { flex: 1 },
+  resultDetail: { color: colors.textSecondary, fontSize: 13 },
+  resultPosts: { color: colors.accent, fontSize: 13, fontWeight: '600' },
   resultText: { color: colors.textPrimary, fontSize: 16 },
   resultCount: { color: colors.textSecondary, fontSize: 13 },
   noResult: { color: colors.textSecondary, fontSize: 14, paddingHorizontal: 18, paddingVertical: 12 },
-  near: { minHeight: 48, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  near: { minHeight: 48, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', gap: 12 },
   hint: { position: 'absolute', left: 24, right: 24, alignItems: 'center', gap: 2 },
   hintText: {
     color: colors.textPrimary,

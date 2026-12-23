@@ -38,7 +38,8 @@ import {
   sharePost,
   toggleLike,
 } from '../services/community';
-import { citiesToShow } from '../services/globePlaces';
+import { usePlacePositions } from '../services/geocoding';
+import { groupPosts, placePosts, type GlobeCity } from '../services/globePlaces';
 import { accentAlpha, colors, displayFont, SCREEN_PADDING, TAB_BAR_HEIGHT } from '../theme';
 import type { AppUserSession } from '../types';
 
@@ -70,7 +71,7 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
   const [reduceMotion, setReduceMotion] = useState(false);
   const [view, setView] = useState<'grid' | 'globe' | 'map'>('grid');
   const onGlobe = view !== 'grid'; // the globe and the map share their sky and show all places
-  const [mapCityId, setMapCityId] = useState<string | null>(null);
+  const [mapCity, setMapCity] = useState<GlobeCity | null>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
   const { width: windowWidth } = useWindowDimensions();
   const tileWidth = Math.floor((windowWidth - GRID_GAP * (GRID_COLUMNS - 1)) / GRID_COLUMNS);
@@ -245,10 +246,13 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
   const hiddenCount = hidden.users.length + hidden.posts.length;
   const openPost = visiblePosts.find((p) => p.id === openPostId) ?? null;
   const openTile = useCallback((post: CommunityPost) => setOpenPostId(post.id), []);
-  const { cities, isSample } = useMemo(
-    () => (onGlobe ? citiesToShow(visiblePosts, status === 'loading') : { cities: [], isSample: false }),
+  const { placed, isSample } = useMemo(
+    () => (onGlobe ? placePosts(visiblePosts, status === 'loading') : { placed: [], isSample: false }),
     [onGlobe, visiblePosts, status]
   );
+  const placeTexts = useMemo(() => placed.map(({ text }) => text), [placed]);
+  const positions = usePlacePositions(placeTexts, onGlobe);
+  const { cities, places } = useMemo(() => groupPosts(placed, positions), [placed, positions]);
   const backToGlobe = useCallback(() => setView('globe'), []);
   const sheetCovered = covered || openPost !== null || commentsFor !== null;
 
@@ -269,7 +273,7 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
             onOpenPost={openTile}
             onShowGrid={() => setView('grid')}
             onOpenMap={(cityId) => {
-              setMapCityId(cityId);
+              setMapCity(cities.find((city) => city.id === cityId) ?? null);
               setView('map');
             }}
           />
@@ -277,7 +281,8 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
           <CommunityMap
             cities={cities}
             isSample={isSample}
-            startCityId={mapCityId}
+            places={places}
+            startCity={mapCity}
             top={headerHeight}
             paused={sheetCovered}
             reduceMotion={reduceMotion}

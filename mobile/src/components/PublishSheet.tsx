@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -15,6 +15,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PillButton } from './ui';
 import { PlaceLookupError, placeFromLocation } from '../services/placeFromLocation';
+import { usePlaceCheck } from '../services/geocoding';
 import { COMMUNITY_CATEGORIES, PLACE_MAX_LENGTH, publishPanorama } from '../services/community';
 import { accentAlpha, colors, radii, SCREEN_PADDING } from '../theme';
 import type { SavedPanoramaItem } from '../types';
@@ -30,11 +31,14 @@ interface PublishSheetProps {
 /** Publish a saved panorama to the community: title, story, place, category. */
 export function PublishSheet({ item, onClose, onPublished, newScan = false }: PublishSheetProps) {
   const insets = useSafeAreaInsets();
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const placeTop = useRef(0);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [place, setPlace] = useState('');
   const [category, setCategory] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { result: placeCheck, busy: checkingPlace } = usePlaceCheck(place, item !== null && !busy);
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -99,6 +103,7 @@ export function PublishSheet({ item, onClose, onPublished, newScan = false }: Pu
       <KeyboardAvoidingView behavior="padding" style={styles.backdrop}>
         <View style={styles.sheet}>
           <ScrollView
+            ref={scrollRef}
             contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}
             keyboardShouldPersistTaps="handled"
           >
@@ -127,10 +132,12 @@ export function PublishSheet({ item, onClose, onPublished, newScan = false }: Pu
               accessibilityLabel="Story and hashtags, optional"
               style={[styles.input, styles.multiline]}
             />
-            <View style={styles.placeRow}>
+            <View style={styles.placeRow} onLayout={(event) => (placeTop.current = event.nativeEvent.layout.y)}>
               <TextInput
                 value={place}
                 onChangeText={setPlace}
+                // Keep the answer below the box clear of the keyboard.
+                onFocus={() => setTimeout(() => scrollRef.current?.scrollTo({ y: placeTop.current - 14 }), 300)}
                 editable={!busy}
                 maxLength={PLACE_MAX_LENGTH}
                 placeholder="Place, for example Marina Beach, Chennai"
@@ -154,6 +161,38 @@ export function PublishSheet({ item, onClose, onPublished, newScan = false }: Pu
                 )}
               </Pressable>
             </View>
+            {placeCheck || checkingPlace ? (
+              <View style={styles.placeCheck} accessibilityLiveRegion="polite">
+                <Ionicons
+                  name={placeCheck?.kind === 'spot' ? 'location' : 'location-outline'}
+                  size={18}
+                  color={placeCheck?.kind === 'spot' ? colors.accent : colors.textSecondary}
+                />
+                <View style={styles.placeCheckText}>
+                  <Text style={styles.placeCheckLine}>
+                    {!placeCheck
+                      ? 'Finding it on the map…'
+                      : placeCheck.kind === 'spot'
+                        ? `On the map at: ${placeCheck.address}`
+                        : placeCheck.kind === 'town'
+                          ? `On the map in ${placeCheck.town}. For the exact spot, put its name first, for example a beach or temple.`
+                          : placeCheck.better
+                            ? 'Add the city to show it on the map. Is it this one?'
+                            : 'Not found on the map. Add the city, for example Marina Beach, Chennai.'}
+                  </Text>
+                  {placeCheck?.kind === 'unknown' && placeCheck.better ? (
+                    <Pressable
+                      onPress={() => setPlace(placeCheck.better!.slice(0, PLACE_MAX_LENGTH))}
+                      style={({ pressed }) => [styles.better, pressed && { opacity: 0.6 }]}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.betterName}>{placeCheck.better}</Text>
+                      <Text style={styles.placeCheckLine}>{placeCheck.address}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
 
             <Text style={styles.label} nativeID="publish-category-label">
               Category
@@ -230,6 +269,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  placeCheck: { flexDirection: 'row', gap: 8, marginTop: -4 },
+  placeCheckText: { flex: 1, gap: 6 },
+  placeCheckLine: { color: colors.textSecondary, fontSize: 13.5, lineHeight: 19 },
+  better: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 8, borderRadius: radii.md, backgroundColor: colors.elevated },
+  betterName: { color: colors.accent, fontSize: 15.5, fontWeight: '600' },
   label: { color: colors.textSecondary, fontSize: 14, fontWeight: '600', marginBottom: -6 },
   categories: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
