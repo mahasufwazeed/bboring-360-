@@ -1,5 +1,6 @@
-// Builds the Community globe into two files the app imports:
+// Builds the Community globe into three files the app imports:
 //   src/components/communityGlobeHtml.ts  the whole page, so the globe needs no download
+//   assets/globe-still.webp               the planet as it first appears, shown while the page starts
 //   src/services/cityList.ts              city names and coordinates
 //
 // Only needed after changing something in this folder:
@@ -8,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
 
@@ -67,7 +68,54 @@ fs.writeFileSync(
   `${HEADER}export const COMMUNITY_GLOBE_HTML: string = ${JSON.stringify(html)};\n`
 );
 
-// 3. City list (GeoNames, CC BY 4.0), Indian cities first, then by size: for a name
+// 3. Photograph the planet the way a phone first shows it, on a see-through background.
+// CommunityGlobe.tsx (GlobeStill) places this picture; its STILL_REACH must match REACH.
+const REACH = 1.25; // half the picture's width, in planet radii: room for the clouds
+const FIT = 0.62 / 0.45; // a phone's shape, as in main.js
+const distance = 7.3 * FIT;
+const planetShare = 1 / Math.sqrt(distance ** 2 - 1) / Math.tan((14 * Math.PI) / 180); // radius / half the view
+const STILL = 1120;
+const view = Math.round(STILL / (planetShare * REACH));
+const stillProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'toy-planet-'));
+const camera = await puppeteer.launch({
+  executablePath: CHROME,
+  headless: true,
+  userDataDir: stillProfile,
+  args: ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+});
+try {
+  const page = await camera.newPage();
+  await page.setViewport({ width: view, height: view });
+  await page.evaluateOnNewDocument((fit) => {
+    window.__fit = fit;
+    window.ReactNativeWebView = {
+      postMessage: (text) => {
+        window.message = JSON.parse(text);
+        window.__globe?.setPaused(true);
+      },
+    };
+  }, FIT);
+  const file = path.join(stillProfile, 'globe.html');
+  fs.writeFileSync(file, html);
+  await page.goto(pathToFileURL(file).href);
+  await page.waitForFunction('window.message', { timeout: 60000 });
+  const message = await page.evaluate('window.message');
+  if (message.type !== 'ready') throw new Error(`The globe did not start: ${message.message}`);
+  await page.addStyleTag({ content: 'html, body, #stage { background: none !important; } #haze { display: none; }' });
+  const edge = Math.round((view - STILL) / 2);
+  const still = await page.screenshot({
+    type: 'webp',
+    quality: 86,
+    omitBackground: true,
+    clip: { x: edge, y: edge, width: STILL, height: STILL },
+  });
+  fs.writeFileSync(path.join(app, '..', 'assets', 'globe-still.webp'), still);
+  console.log(`still ${Math.round(still.length / 1024)} KB`);
+} finally {
+  await camera.close();
+}
+
+// 4. City list (GeoNames, CC BY 4.0), Indian cities first, then by size: for a name
 // that several cities share, the app takes the first (Kochi is in Kerala before it is in Japan).
 const cities = createRequire(import.meta.url)('all-the-cities')
   .filter((c) => c.population >= (c.country === 'IN' ? 50000 : c.country === 'LK' ? 80000 : 250000))

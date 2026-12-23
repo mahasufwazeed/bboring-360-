@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, BackHandler, FlatList, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { CommunityGridTile } from './CommunityGridTile';
 import { COMMUNITY_GLOBE_HTML } from './communityGlobeHtml';
@@ -19,6 +20,55 @@ const TILE_WIDTH = 108;
 const TILE_HEIGHT = 144;
 /** The page is built in, so it is ready in a second or two; past this, something is wrong. */
 const READY_TIMEOUT_MS = 15000;
+const STILL_FADE_MS = 250;
+/** Half the width of globe-still.webp in planet radii (REACH in mobile/globe/build.mjs). */
+const STILL_REACH = 1.25;
+
+/** Width of the still picture that puts its planet exactly where the page draws its own (main.js). */
+function stillSize(width: number, height: number): number {
+  const distance = 7.3 * Math.max(1, (0.62 * height) / width);
+  const radius = ((height / 2) * (1 / Math.sqrt(distance ** 2 - 1))) / Math.tan((14 * Math.PI) / 180);
+  return radius * 2 * STILL_REACH;
+}
+
+/** The sky and planet as a picture, at once: the live globe needs a second or two to start. */
+function GlobeStill({ hidden }: { hidden: boolean }) {
+  const [opacity] = useState(() => new Animated.Value(1));
+  const [size, setSize] = useState(0);
+  const [gone, setGone] = useState(false);
+
+  useEffect(() => {
+    if (!hidden) return;
+    const fade = Animated.timing(opacity, { toValue: 0, duration: STILL_FADE_MS, useNativeDriver: true });
+    fade.start(({ finished }) => finished && setGone(true));
+    return () => fade.stop();
+  }, [hidden, opacity]);
+
+  if (gone) return null;
+  return (
+    <Animated.View
+      style={[styles.still, { opacity }]}
+      pointerEvents="none"
+      onLayout={({ nativeEvent: { layout } }) => setSize(stillSize(layout.width, layout.height))}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      <Svg style={styles.stillSky} width="100%" height="100%">
+        <Defs>
+          <LinearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0" stopColor={GLOBE_SKY} />
+            <Stop offset="0.62" stopColor="#BDEBFF" />
+            <Stop offset="1" stopColor="#E9F9FF" />
+          </LinearGradient>
+        </Defs>
+        <Rect width="100%" height="100%" fill="url(#sky)" />
+      </Svg>
+      {size > 0 ? (
+        <Image source={require('../../assets/globe-still.webp')} style={{ width: size, height: size }} fadeDuration={0} />
+      ) : null}
+    </Animated.View>
+  );
+}
 
 interface CommunityGlobeProps {
   posts: CommunityPost[];
@@ -151,6 +201,7 @@ export function CommunityGlobe({
         onRenderProcessGone={() => setFailed(true)}
         onContentProcessDidTerminate={restart}
       />
+      <GlobeStill key={`still-${attempt}`} hidden={ready} />
 
       {openCity ? (
         <View style={[styles.sheet, { bottom }]}>
@@ -224,6 +275,8 @@ export function CommunityGlobe({
 const styles = StyleSheet.create({
   root: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: GLOBE_SKY },
   web: { flex: 1, backgroundColor: GLOBE_SKY },
+  still: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  stillSky: { position: 'absolute', top: 0, left: 0 },
   center: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 10 },
   title: { color: GLOBE_INK, fontFamily: displayFont, fontSize: 24, textAlign: 'center' },
   body: { color: GLOBE_INK, fontSize: 15, lineHeight: 22, textAlign: 'center' },

@@ -34,6 +34,10 @@ const CITY = 3.1; // after tapping a city
 const PIN_SPACE = 50; // pixels two pins need between them
 const TOP = 185; // pixels covered by the app's title, plus the height of a pin
 const BOTTOM = 120; // pixels covered by the app's tab bar
+const SIDE = 26; // half a pin: closer to the edge than this, its picture would be cut
+const LABEL_MARGIN = 6; // pixels a city name keeps from the edge
+const MAX_TILT = 35; // degrees: further, and the globe looks as if it tips over the pole
+const MAX_CITY_TILT = 50; // zoomed in on a city the pole is out of view, so far-north cities may go further
 
 const post = (message) => window.ReactNativeWebView?.postMessage(JSON.stringify(message));
 
@@ -158,7 +162,7 @@ async function start() {
   let selected = null;
   let size = { w: 1, h: 1 };
 
-  const clampLat = (lat) => Math.max(-70, Math.min(75, lat));
+  const clampLat = (lat, most = MAX_TILT) => Math.max(-most, Math.min(most, lat));
   const clampDistance = (d) => Math.max(NEAR, Math.min(FAR * 1.15, d));
 
   function resize() {
@@ -182,16 +186,21 @@ async function start() {
       const screen = at.project(camera);
       const x = ((screen.x + 1) / 2) * size.w;
       const y = ((1 - screen.y) / 2) * size.h;
-      const clear = y > TOP && y < size.h - BOTTOM;
+      const clear = y > TOP && y < size.h - BOTTOM && x > SIDE && x < size.w - SIDE;
       const show = clear && facing > 0.18 && !taken.some(([a, b]) => Math.abs(a - x) < PIN_SPACE && Math.abs(b - y) < PIN_SPACE);
       if (show) taken.push([x, y]);
       pin.element.style.transform = `translate(${x}px, ${y}px)`;
+      // Near the edge the name slides inwards, so all of it can be read.
+      const room = pin.labelWidth / 2 + LABEL_MARGIN;
+      const labelX = Math.max(room, Math.min(size.w - room, x));
+      pin.label.style.transform = `translateX(calc(-50% + ${labelX - x}px))`;
       pin.element.classList.toggle('off', !show);
       pin.element.style.zIndex = String(Math.round(y));
     });
   }
 
   let last = 0;
+  let drawn = false;
   function draw(now) {
     requestAnimationFrame(draw);
     const step = Math.min(3, (now - last) / 16.7);
@@ -212,11 +221,16 @@ async function start() {
     dirty = false;
     planet.rotation.set(view.lat * RAD, -(view.lon + 90) * RAD, 0);
     clouds.forEach((cloud) => cloud.quaternion.copy(planet.quaternion).invert());
-    camera.position.z = view.distance * Math.max(1, 0.62 / camera.aspect);
+    camera.position.z = view.distance * (window.__fit ?? Math.max(1, 0.62 / camera.aspect));
     planet.updateMatrixWorld();
     camera.updateMatrixWorld();
     renderer.render(scene, camera);
     placePins();
+    if (!drawn) {
+      drawn = true;
+      // The app hides its picture of the planet now, so the real one must be on the screen.
+      requestAnimationFrame(() => post({ type: 'ready' }));
+    }
   }
 
   // One finger spins, two fingers zoom.
@@ -243,7 +257,8 @@ async function start() {
     } else if (touches.size === 1) {
       const degreesPerPixel = 0.05 * (view.distance - 0.8);
       view.lon -= dx * degreesPerPixel;
-      view.lat = clampLat(view.lat + dy * degreesPerPixel);
+      // Coming from a far-north city, let the finger lead back instead of jumping to the limit.
+      view.lat = clampLat(view.lat + dy * degreesPerPixel, Math.max(MAX_TILT, Math.abs(view.lat)));
     }
     dirty = true;
   });
@@ -258,7 +273,7 @@ async function start() {
     spinning = false;
     selected = pin;
     // Aim a little south, so the city sits above the sheet that opens over the lower part.
-    target = { lat: clampLat(pin.city.lat - 7), lon: pin.city.lon, distance: CITY };
+    target = { lat: clampLat(pin.city.lat - 7, MAX_CITY_TILT), lon: pin.city.lon, distance: CITY };
     post({ type: 'city', id: pin.city.id });
   }
 
@@ -275,7 +290,7 @@ async function start() {
     label.className = 'label';
     label.textContent = city.name;
     element.append(bubble, count, label);
-    const pin = { city, element, bubble, at: onGlobe(city.lat, city.lon, 1.03) };
+    const pin = { city, element, bubble, label, labelWidth: 0, at: onGlobe(city.lat, city.lon, 1.03) };
     element.addEventListener('click', () => openCity(pin));
     return pin;
   }
@@ -308,6 +323,7 @@ async function start() {
       pins = [...cities].sort((a, b) => b.count - a.count).map(makePin);
       selected = pins.find((pin) => pin.city.id === openId) ?? null;
       pinLayer.replaceChildren(...pins.map((pin) => pin.element));
+      pins.forEach((pin) => (pin.labelWidth = pin.label.offsetWidth));
       dirty = true;
       void loadPhotos();
     },
@@ -326,7 +342,6 @@ async function start() {
   };
 
   requestAnimationFrame(draw);
-  post({ type: 'ready' });
 }
 
 start().catch((error) => post({ type: 'error', message: String(error?.message ?? error) }));
