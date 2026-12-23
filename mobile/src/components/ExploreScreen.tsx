@@ -19,6 +19,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CommentsSheet } from './CommentsSheet';
 import { CommunityGlobe, GLOBE_INK, GLOBE_SKY } from './CommunityGlobe';
+import { CommunityMap } from './CommunityMap';
 import { CommunityGridTile } from './CommunityGridTile';
 import { CommunityPostCard } from './CommunityPostCard';
 import { Avatar, PillButton } from './ui';
@@ -37,6 +38,7 @@ import {
   sharePost,
   toggleLike,
 } from '../services/community';
+import { citiesToShow } from '../services/globePlaces';
 import { accentAlpha, colors, displayFont, SCREEN_PADDING, TAB_BAR_HEIGHT } from '../theme';
 import type { AppUserSession } from '../types';
 
@@ -66,8 +68,10 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
   // The post opened from the grid, by id, so likes and deletes show at once.
   const [openPostId, setOpenPostId] = useState<string | null>(null);
   const [reduceMotion, setReduceMotion] = useState(false);
-  const [view, setView] = useState<'grid' | 'globe'>('grid');
-  const onGlobe = view === 'globe';
+  const [view, setView] = useState<'grid' | 'globe' | 'map'>('grid');
+  const onGlobe = view !== 'grid'; // the globe and the map share their sky and show all places
+  const [mapCityId, setMapCityId] = useState<string | null>(null);
+  const [headerHeight, setHeaderHeight] = useState(0);
   const { width: windowWidth } = useWindowDimensions();
   const tileWidth = Math.floor((windowWidth - GRID_GAP * (GRID_COLUMNS - 1)) / GRID_COLUMNS);
   const tileHeight = Math.round((tileWidth * 4) / 3);
@@ -241,25 +245,53 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
   const hiddenCount = hidden.users.length + hidden.posts.length;
   const openPost = visiblePosts.find((p) => p.id === openPostId) ?? null;
   const openTile = useCallback((post: CommunityPost) => setOpenPostId(post.id), []);
+  const { cities, isSample } = useMemo(
+    () => (onGlobe ? citiesToShow(visiblePosts, status === 'loading') : { cities: [], isSample: false }),
+    [onGlobe, visiblePosts, status]
+  );
+  const backToGlobe = useCallback(() => setView('globe'), []);
+  const sheetCovered = covered || openPost !== null || commentsFor !== null;
 
   return (
     <View style={[styles.root, onGlobe && { backgroundColor: GLOBE_SKY }]}>
       {onGlobe ? (
         <>
           <StatusBar style="dark" />
+          {view === 'globe' ? (
           <CommunityGlobe
-            posts={visiblePosts}
+            cities={cities}
+            isSample={isSample}
             loading={status === 'loading'}
             error={posts.length === 0 ? error : null}
             onRetry={() => void load('loading')}
-            paused={covered || openPost !== null || commentsFor !== null}
+            paused={sheetCovered}
             reduceMotion={reduceMotion}
             onOpenPost={openTile}
             onShowGrid={() => setView('grid')}
+            onOpenMap={(cityId) => {
+              setMapCityId(cityId);
+              setView('map');
+            }}
           />
+          ) : (
+          <CommunityMap
+            cities={cities}
+            isSample={isSample}
+            startCityId={mapCityId}
+            top={headerHeight}
+            paused={sheetCovered}
+            reduceMotion={reduceMotion}
+            onOpenPost={openTile}
+            onShowGrid={() => setView('grid')}
+            onShowGlobe={backToGlobe}
+          />
+          )}
         </>
       ) : null}
-      <View style={[styles.header, { paddingTop: insets.top + 22 }, onGlobe && styles.headerOnGlobe]} pointerEvents="box-none">
+      <View style={[styles.header, { paddingTop: insets.top + 22 }, onGlobe && styles.headerOnGlobe]}
+        pointerEvents="box-none"
+        onLayout={(event) => setHeaderHeight(event.nativeEvent.layout.height)}
+      >
         <View style={styles.headerText} pointerEvents="none">
           <Text style={[styles.kicker, onGlobe && { color: GLOBE_INK }]} accessibilityRole="header">
             COMMUNITY
@@ -267,12 +299,12 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
           <Text style={[styles.headerSub, onGlobe && { color: GLOBE_INK }]}>360° Creators & Stories</Text>
         </View>
         <Pressable
-          onPress={onGlobe ? () => setView('grid') : showGlobe}
+          onPress={view === 'globe' ? () => setView('grid') : view === 'map' ? backToGlobe : showGlobe}
           style={({ pressed }) => [styles.viewButton, pressed && { opacity: 0.6 }]}
           accessibilityRole="button"
-          accessibilityLabel={onGlobe ? 'Show the grid' : 'Show the globe'}
+          accessibilityLabel={view === 'globe' ? 'Show the grid' : 'Show the globe'}
         >
-          <Ionicons name={onGlobe ? 'grid-outline' : 'earth'} size={24} color={onGlobe ? GLOBE_INK : colors.accent} />
+          <Ionicons name={view === 'globe' ? 'grid-outline' : 'earth'} size={24} color={onGlobe ? GLOBE_INK : colors.accent} />
         </Pressable>
         {isGuest ? (
           <Pressable
@@ -411,7 +443,7 @@ export function ExploreScreen({ user, onSignIn, onOpenProfile, onOpenLibrary, on
               onPress={() => setOpenPostId(null)}
               style={({ pressed }) => [styles.closeButton, pressed && { opacity: 0.7 }]}
               accessibilityRole="button"
-              accessibilityLabel={onGlobe ? 'Back to the globe' : 'Back to the grid'}
+              accessibilityLabel={`Back to the ${view}`}
             >
               <Ionicons name="close" size={26} color={colors.textPrimary} />
             </Pressable>

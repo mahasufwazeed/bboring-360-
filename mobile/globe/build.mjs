@@ -1,6 +1,7 @@
-// Builds the Community globe into three files the app imports:
+// Builds the Community globe and map into the files the app imports:
 //   src/components/communityGlobeHtml.ts  the whole page, so the globe needs no download
 //   assets/globe-still.webp               the planet as it first appears, shown while the page starts
+//   src/components/communityMapHtml.ts    the map page; only the map data comes from the internet
 //   src/services/cityList.ts              city names and coordinates
 //
 // Only needed after changing something in this folder:
@@ -115,7 +116,29 @@ try {
   await camera.close();
 }
 
-// 4. City list (GeoNames, CC BY 4.0), Indian cities first, then by size: for a name
+// 4. The map page (map.js). Its colours are in map-style.json, which opens in Maputnik (maputnik.github.io).
+const maplibre = path.join(here, 'node_modules', 'maplibre-gl', 'dist');
+const worker = await bundle(path.relative(here, path.join(maplibre, 'maplibre-gl-worker.mjs')));
+const mapScript = await bundle('map.js', [
+  {
+    name: 'map-worker',
+    setup(b) {
+      b.onResolve({ filter: /^virtual:map-worker$/ }, () => ({ path: 'map-worker', namespace: 'map-worker' }));
+      b.onLoad({ filter: /.*/, namespace: 'map-worker' }, () => ({ contents: worker, loader: 'text' }));
+    },
+  },
+]);
+const mapHtml = fs
+  .readFileSync(path.join(here, 'map.html'), 'utf8')
+  .replace('/*MAPLIBRE_CSS*/', () => fs.readFileSync(path.join(maplibre, 'maplibre-gl.css'), 'utf8'))
+  .replace('/*SCRIPT*/', () => mapScript.replace(/<\/script/gi, '<\\/script'));
+fs.writeFileSync(
+  path.join(app, 'components', 'communityMapHtml.ts'),
+  `${HEADER}export const COMMUNITY_MAP_HTML: string = ${JSON.stringify(mapHtml)};\n`
+);
+console.log(`map page ${kb(mapHtml)}`);
+
+// 5. City list (GeoNames, CC BY 4.0), Indian cities first, then by size: for a name
 // that several cities share, the app takes the first (Kochi is in Kerala before it is in Japan).
 const cities = createRequire(import.meta.url)('all-the-cities')
   .filter((c) => c.population >= (c.country === 'IN' ? 50000 : c.country === 'LK' ? 80000 : 250000))

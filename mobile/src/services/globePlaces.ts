@@ -1,3 +1,4 @@
+import { SHOW_DEV_SETTINGS } from '../config/variant';
 import { CITY_LIST } from './cityList';
 import type { CommunityPost } from './community';
 
@@ -80,7 +81,8 @@ function normalize(text: string): string {
 
 let index: Map<string, Place> | null = null;
 
-function lookUp(name: string): Place | undefined {
+/** Every known city by its normalized name, in the order of the city list. */
+function cityIndex(): Map<string, Place> {
   if (!index) {
     index = new Map();
     // The first of a shared name wins; see the order of the city list.
@@ -89,7 +91,57 @@ function lookUp(name: string): Place | undefined {
       if (!index.has(key)) index.set(key, place);
     }
   }
-  return index.get(ALIASES[name] ?? name);
+  return index;
+}
+
+function lookUp(name: string): Place | undefined {
+  return cityIndex().get(ALIASES[name] ?? name);
+}
+
+export interface NamedPlace {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+}
+
+const toPlace = ([name, lat, lon]: Place): NamedPlace => ({ id: `${lat},${lon}`, name, lat, lon });
+
+/** Cities whose name starts with what was typed (older names too), then those that contain it as a word. */
+export function searchCities(text: string, limit = 5): NamedPlace[] {
+  const typed = normalize(text);
+  if (typed.length < 2) return [];
+  const starts: Place[] = [];
+  const inside: Place[] = [];
+  for (const [alias, name] of Object.entries(ALIASES)) {
+    const place = alias.startsWith(typed) ? cityIndex().get(name) : undefined;
+    if (place) starts.push(place);
+  }
+  for (const [name, place] of cityIndex()) {
+    if (name.startsWith(typed)) starts.push(place);
+    else if (name.includes(` ${typed}`)) inside.push(place);
+  }
+  const places = new Map([...starts, ...inside].map((place) => [toPlace(place).id, toPlace(place)]));
+  return [...places.values()].slice(0, limit);
+}
+
+export interface NearbyCity {
+  city: GlobeCity;
+  km: number;
+}
+
+/** The cities with posts closest to a position. */
+export function nearestCities(cities: GlobeCity[], me: { lat: number; lon: number }, limit = 4): NearbyCity[] {
+  const rad = Math.PI / 180;
+  return cities
+    .map((city) => {
+      const a =
+        Math.sin(((city.lat - me.lat) * rad) / 2) ** 2 +
+        Math.cos(me.lat * rad) * Math.cos(city.lat * rad) * Math.sin(((city.lon - me.lon) * rad) / 2) ** 2;
+      return { city, km: Math.round(12742 * Math.asin(Math.min(1, Math.sqrt(a)))) };
+    })
+    .sort((a, b) => a.km - b.km)
+    .slice(0, limit);
 }
 
 /**
@@ -126,8 +178,15 @@ export function groupByCity(posts: CommunityPost[]): GlobeCity[] {
 
 const SAMPLE_CITIES = ['Chennai', 'Dubai', 'Singapore', 'London', 'Tokyo', 'Nairobi', 'New York', 'São Paulo', 'Sydney'];
 
+/** What the globe and the map show. Test builds get sample cities until a post names a real one. */
+export function citiesToShow(posts: CommunityPost[], loading: boolean): { cities: GlobeCity[]; isSample: boolean } {
+  const cities = groupByCity(posts);
+  const isSample = SHOW_DEV_SETTINGS && !loading && cities.length === 0 && posts.length > 0;
+  return { cities: isSample ? sampleCities(posts) : cities, isSample };
+}
+
 /** Test builds only: the newest posts under sample cities, for trying the globe before posts have places. */
-export function sampleCities(posts: CommunityPost[]): GlobeCity[] {
+function sampleCities(posts: CommunityPost[]): GlobeCity[] {
   if (posts.length === 0) return [];
   return SAMPLE_CITIES.flatMap((name, i) => {
     const city = findCity(name);

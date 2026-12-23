@@ -22,6 +22,9 @@ This is an engineering summary, not legal advice. Have counsel confirm it before
 |---|---|---|---|
 | three.js | Drawing the globe (`mobile/src/components/communityGlobeHtml.ts`) | MIT | Yes |
 | Natural Earth, through `world-atlas` | Shape of the land. No country borders are drawn | Public domain | Yes |
+| MapLibre GL JS | The community map (`mobile/src/components/communityMapHtml.ts`) | BSD-3-Clause | Yes. The notice stays in the built page |
+| OpenFreeMap | Map tiles, fonts and icons, loaded from tiles.openfreemap.org. The colours in `mobile/globe/map-style.json` are based on its "bright" style | Free public service, no key and no guarantee | Yes. Keep the credit on the map |
+| OpenStreetMap, through OpenMapTiles | Map data. No borders are drawn | ODbL (data), CC BY 4.0 (OpenMapTiles schema) | Yes. Credit OpenStreetMap contributors and OpenMapTiles on the map |
 | GeoNames, through `all-the-cities` | City names and coordinates (`mobile/src/services/cityList.ts`) | CC BY 4.0 (credit GeoNames) | Yes |
 
 ### LoFTR weights caveat

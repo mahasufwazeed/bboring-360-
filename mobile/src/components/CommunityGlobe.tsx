@@ -1,23 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, BackHandler, FlatList, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Animated, BackHandler, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
-import { CommunityGridTile } from './CommunityGridTile';
+import { CitySheet } from './CitySheet';
 import { COMMUNITY_GLOBE_HTML } from './communityGlobeHtml';
 import { PillButton } from './ui';
-import { SHOW_DEV_SETTINGS } from '../config/variant';
 import { postImageUrl, type CommunityPost } from '../services/community';
-import { groupByCity, sampleCities } from '../services/globePlaces';
+import type { GlobeCity } from '../services/globePlaces';
 import { colors, displayFont, radii, TAB_BAR_HEIGHT } from '../theme';
 
 /** Sky behind the planet, and the ink that is readable on it. */
 export const GLOBE_SKY = '#5FC8F5';
 export const GLOBE_INK = '#07422A';
 
-const TILE_WIDTH = 108;
-const TILE_HEIGHT = 144;
 /** The page is built in, so it is ready in a second or two; past this, something is wrong. */
 const READY_TIMEOUT_MS = 15000;
 const STILL_FADE_MS = 250;
@@ -71,7 +68,8 @@ function GlobeStill({ hidden }: { hidden: boolean }) {
 }
 
 interface CommunityGlobeProps {
-  posts: CommunityPost[];
+  cities: GlobeCity[];
+  isSample: boolean;
   loading: boolean;
   /** Why the posts could not be loaded, if they could not. */
   error: string | null;
@@ -81,11 +79,14 @@ interface CommunityGlobeProps {
   reduceMotion: boolean;
   onOpenPost: (post: CommunityPost) => void;
   onShowGrid: () => void;
+  /** Show the street map, at a city if one is given. */
+  onOpenMap: (cityId: string | null) => void;
 }
 
 /** The community as a toy planet: spin it, tap a city, see its posts. The page is built in mobile/globe. */
 export function CommunityGlobe({
-  posts,
+  cities,
+  isSample,
   loading,
   error,
   onRetry,
@@ -93,6 +94,7 @@ export function CommunityGlobe({
   reduceMotion,
   onOpenPost,
   onShowGrid,
+  onOpenMap,
 }: CommunityGlobeProps) {
   const insets = useSafeAreaInsets();
   const webViewRef = useRef<WebView<object>>(null);
@@ -101,9 +103,6 @@ export function CommunityGlobe({
   const [attempt, setAttempt] = useState(0);
   const [openCityId, setOpenCityId] = useState<string | null>(null);
 
-  const realCities = useMemo(() => groupByCity(posts), [posts]);
-  const isSample = SHOW_DEV_SETTINGS && !loading && realCities.length === 0 && posts.length > 0;
-  const cities = useMemo(() => (isSample ? sampleCities(posts) : realCities), [isSample, posts, realCities]);
   const openCity = cities.find((city) => city.id === openCityId) ?? null;
 
   // Only what the page draws: a like must not make every pin load its picture again.
@@ -204,48 +203,15 @@ export function CommunityGlobe({
       <GlobeStill key={`still-${attempt}`} hidden={ready} />
 
       {openCity ? (
-        <View style={[styles.sheet, { bottom }]}>
-          <View style={styles.sheetHead}>
-            <View style={styles.sheetTitles}>
-              <Text style={styles.city} numberOfLines={1} accessibilityRole="header">
-                {openCity.name}
-              </Text>
-              <Text style={styles.count}>
-                {isSample
-                  ? 'Sample: newest posts, not from this city'
-                  : `${openCity.posts.length} ${openCity.posts.length === 1 ? 'post' : 'posts'}`}
-              </Text>
-            </View>
-            <Pressable
-              onPress={closeCity}
-              style={({ pressed }) => [styles.close, pressed && { opacity: 0.7 }]}
-              accessibilityRole="button"
-              accessibilityLabel={`Close ${openCity.name}`}
-            >
-              <Ionicons name="close" size={24} color={colors.textPrimary} />
-            </Pressable>
-          </View>
-          <FlatList
-            key={openCity.id}
-            horizontal
-            data={openCity.posts}
-            keyExtractor={(post) => post.id}
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.tiles}
-            initialNumToRender={4}
-            renderItem={({ item }) => (
-              <View style={styles.tile}>
-                <CommunityGridTile
-                  post={item}
-                  width={TILE_WIDTH}
-                  height={TILE_HEIGHT}
-                  moving={!reduceMotion && !paused}
-                  onPress={onOpenPost}
-                />
-              </View>
-            )}
-          />
-        </View>
+        <CitySheet
+          city={openCity}
+          isSample={isSample}
+          bottom={bottom}
+          moving={!reduceMotion && !paused}
+          onClose={closeCity}
+          onOpenPost={onOpenPost}
+          onOpenMap={() => onOpenMap(openCity.id)}
+        />
       ) : (
         <View style={[styles.hint, { bottom }]} pointerEvents="box-none">
           {!ready || loading ? (
@@ -266,6 +232,16 @@ export function CommunityGlobe({
               {isSample ? <Text style={styles.hintSub}>Sample cities, for testing</Text> : null}
             </>
           )}
+          {ready && !loading && !error ? (
+            <Pressable
+              onPress={() => onOpenMap(null)}
+              style={({ pressed }) => [styles.mapButton, pressed && { opacity: 0.75 }]}
+              accessibilityRole="button"
+            >
+              <Ionicons name="map-outline" size={18} color={colors.accent} />
+              <Text style={styles.mapButtonText}>Open the map</Text>
+            </Pressable>
+          ) : null}
         </View>
       )}
     </View>
@@ -284,20 +260,15 @@ const styles = StyleSheet.create({
   hint: { position: 'absolute', left: 32, right: 32, alignItems: 'center', gap: 2 },
   hintText: { color: GLOBE_INK, fontSize: 15, fontWeight: '600', textAlign: 'center' },
   hintSub: { color: GLOBE_INK, fontSize: 13, textAlign: 'center' },
-  sheet: {
-    position: 'absolute',
-    left: 12,
-    right: 12,
-    borderRadius: radii.xl,
-    backgroundColor: colors.canvas,
-    paddingBottom: 14,
-    overflow: 'hidden',
+  mapButton: {
+    minHeight: 48,
+    marginTop: 8,
+    paddingHorizontal: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: radii.pill,
+    backgroundColor: GLOBE_INK,
   },
-  sheetHead: { flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 6, paddingTop: 8, paddingBottom: 6 },
-  sheetTitles: { flex: 1 },
-  city: { color: colors.textPrimary, fontFamily: displayFont, fontSize: 22 },
-  count: { color: colors.textSecondary, fontSize: 13 },
-  close: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
-  tiles: { paddingHorizontal: 14, gap: 8 },
-  tile: { borderRadius: radii.md, overflow: 'hidden' },
+  mapButtonText: { color: colors.accent, fontSize: 15, fontWeight: '600' },
 });
