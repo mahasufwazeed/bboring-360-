@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, BackHandler, StyleSheet, View } from 'react-native';
+import { Alert, AppState, BackHandler, Platform, StyleSheet, ToastAndroid, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import * as ImagePicker from 'expo-image-picker';
@@ -18,6 +18,7 @@ import { HomeScreen } from './src/components/HomeScreen';
 import { ManageAccountScreen } from './src/components/ManageAccountScreen';
 import { ManageSubscriptionScreen } from './src/components/ManageSubscriptionScreen';
 import { PanoramaViewerModal } from './src/components/PanoramaViewerModal';
+import { PublishSheet } from './src/components/PublishSheet';
 import { PostureGuideModal } from './src/components/PostureGuideModal';
 import { ProfileScreen } from './src/components/ProfileScreen';
 import { SplashOverlay } from './src/components/SplashOverlay';
@@ -33,7 +34,7 @@ import {
   newDraftId,
   saveCaptureDraft,
 } from './src/services/captureDrafts';
-import { autoPublish } from './src/services/autoPublish';
+import { autoPublish, setNewScanPrompt } from './src/services/autoPublish';
 import { loadPostForViewer } from './src/services/community';
 import { needsEmailVerification } from './src/services/emailAuth';
 import { loadSlidesSeen, saveSlidesSeen } from './src/services/firstRun';
@@ -153,6 +154,34 @@ function StudioRoot() {
   const [slidesSeen, setSlidesSeen] = useState<boolean | null>(null);
   const [settingsPage, setSettingsPage] = useState<'main' | 'account' | 'subscription'>('main');
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  // A new scan waiting for its place and category before it is posted (Settings: New panoramas > Everyone).
+  const [newScanToPost, setNewScanToPost] = useState<SavedPanoramaItem | null>(null);
+  const newScanDoneRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    setNewScanPrompt(
+      (item) =>
+        new Promise<void>((resolve) => {
+          newScanDoneRef.current = resolve;
+          setNewScanToPost(item);
+        })
+    );
+    return () => {
+      setNewScanPrompt(null);
+      newScanDoneRef.current?.();
+    };
+  }, []);
+
+  const closeNewScanPost = useCallback((posted: boolean) => {
+    setNewScanToPost(null);
+    newScanDoneRef.current?.();
+    newScanDoneRef.current = null;
+    if (posted && Platform.OS === 'android') ToastAndroid.show('Posted to the community', ToastAndroid.LONG);
+  }, []);
+
+  // A scan offered to one account is never posted under the next one to sign in.
+  const userUid = user?.uid ?? null;
+  useEffect(() => closeNewScanPost(false), [userUid, closeNewScanPost]);
 
   // 'home', 'explore', 'gallery' (Library) and 'profile' (Settings) are tabs; 'camera' is the full-screen scan.
   const [activeScreen, setActiveScreen] = useState<'home' | 'camera' | 'gallery' | 'explore' | 'profile'>('home');
@@ -1113,6 +1142,13 @@ function StudioRoot() {
               }
               onDelete={handleDeleteFromGallery}
               onClose={() => setViewerVisible(false)}
+            />
+
+            <PublishSheet
+              item={newScanToPost}
+              newScan
+              onClose={() => closeNewScanPost(false)}
+              onPublished={() => closeNewScanPost(true)}
             />
           </>
         ) : !slidesSeen ? (

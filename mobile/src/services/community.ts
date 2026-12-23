@@ -45,6 +45,9 @@ export const COMMUNITY_CATEGORIES = [
   { id: 'events', label: 'Events' },
 ] as const;
 
+/** The server keeps at most 100 characters of a post's place. */
+export const PLACE_MAX_LENGTH = 100;
+
 export const FEED_PAGE_SIZE = 20;
 const REQUEST_TIMEOUT_MS = 30000;
 
@@ -181,7 +184,7 @@ export function canPublish(item: SavedPanoramaItem): boolean {
 /** Upload a saved panorama to the community's storage, then create the post. */
 export async function publishPanorama(
   item: SavedPanoramaItem,
-  post: { title: string; description: string; category: string }
+  post: { title: string; description: string; category: string; place: string }
 ): Promise<CommunityPost> {
   if (!canPublish(item)) throw new CommunityError('Only full 360° panoramas can be published.', 400);
   // Posts carry the 4K copy: quicker to open for everyone, and the 8K original stays the owner's.
@@ -211,10 +214,12 @@ export async function publishPanorama(
 
   const description = post.description.trim();
   const tags = Array.from(new Set((description.match(/#\w+/g) ?? []).map((t) => t.toLowerCase())));
+  const place = post.place.trim().replace(/\s+/g, ' ').slice(0, PLACE_MAX_LENGTH);
   const created = (await authedRequest('/v1/community/posts', 'POST', {
     title: post.title.trim(),
     description: description || undefined,
     category: post.category,
+    locationName: place || undefined,
     tags,
     panoramaId: target.id,
   })) as { post: CommunityPost };
@@ -280,7 +285,7 @@ export async function deleteCommunityAccount(): Promise<void> {
 }
 
 /** The post's image through the server: unlike panorama_url, this link does not expire. */
-function postImageUrl(post: CommunityPost): string {
+export function postImageUrl(post: CommunityPost): string {
   return `${COMMUNITY_API_URL}/p/${post.id}/image`;
 }
 
